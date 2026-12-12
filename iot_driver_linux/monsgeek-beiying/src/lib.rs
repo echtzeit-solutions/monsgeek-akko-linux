@@ -44,9 +44,10 @@ const PARAM_POLLING_RATE: u8 = 0x17;
 const CMD_PROFILE_QUERY: u8 = 0x90;
 const SUB_ACTIVE_PROFILE: u8 = 0x00;
 
-/// `0x84 0x17` reply code to Hz. `get-polling-rate-codes.pcapng` holds one read
-/// per rate after the vendor tool set it: Frames 11, 23, 35, 47, 59, 71 and 83
-/// for 125, 250, 500, 1000, 2000, 4000 and 8000 Hz.
+/// `0x84 0x17` reply code to Hz. `get-polling-rate-codes.pcapng` holds one
+/// reply per code (Frames 11, 23, 35, 47, 59, 71 and 83); the rate each was
+/// read at, 125 to 8000 Hz in that order, is the contributor's label from the
+/// vendor tool, not something the capture shows.
 const POLLING_RATES: [(u8, u16); 7] = [
     (0x00, 1000),
     (0x01, 500),
