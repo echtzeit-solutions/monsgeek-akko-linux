@@ -2099,6 +2099,7 @@ dependencies = [
  "hidapi",
  "monsgeek-keyboard",
  "monsgeek-transport",
+ "pcap-parser",
 ]
 
 [[package]]
