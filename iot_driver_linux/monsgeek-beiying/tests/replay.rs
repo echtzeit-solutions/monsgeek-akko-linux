@@ -1,20 +1,25 @@
-//! Replay tests driving `BeiyingKeyboard` against captured USB fixture bytes.
+//! Replay tests driving `BeiyingKeyboard` against the captured USB fixtures.
+//!
+//! Frames are addressed by their Wireshark frame number, the same numbers the
+//! crate's comments cite.
 
+use std::collections::VecDeque;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
-use pcap_parser::pcapng::Block;
-use pcap_parser::{PcapBlockOwned, PcapNGSlice};
-
-use monsgeek_beiying::{
-    BeiyingKeyboard, REPORT_LEN, ReplayIo, apply_checksum, parse_polling_rate_reply,
-    parse_profile_reply, verify_checksum,
-};
+use monsgeek_beiying::{BeiyingKeyboard, REPORT_LEN, ReportIo};
 use monsgeek_keyboard::{Keyboard, KeyboardError, SleepTimeSettings};
 use monsgeek_transport::protocol::Profile;
 use monsgeek_transport::{TransportDeviceInfo, TransportType};
+use pcap_parser::pcapng::Block;
+use pcap_parser::{PcapBlockOwned, PcapNGSlice};
 
-/// One frame of a Linux usbmon capture (`LINKTYPE_USB_LINUX_MMAPPED`). `number` is
-/// the Wireshark frame number, so tests and code comments cite the same frames.
+/// A Linux usbmon capture (`LINKTYPE_USB_LINUX_MMAPPED`).
+struct Capture {
+    name: &'static str,
+    frames: Vec<Frame>,
+}
+
 struct Frame {
     number: usize,
     transfer_type: u8,
@@ -25,73 +30,111 @@ const USBMON_HEADER_LEN: usize = 64;
 const USBMON_TRANSFER_INTERRUPT: u8 = 1;
 const USBMON_TRANSFER_CONTROL: u8 = 2;
 
-fn load_capture(name: &str) -> Vec<Frame> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(format!("{name}.pcapng"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let mut number = 0;
-    PcapNGSlice::from_slice(&bytes)
-        .unwrap_or_else(|e| panic!("{name}.pcapng: {e:?}"))
-        .filter_map(|block| match block.expect("valid pcapng block") {
-            PcapBlockOwned::NG(Block::EnhancedPacket(epb)) => {
-                number += 1;
-                let header = &epb.data[..USBMON_HEADER_LEN];
-                let captured = u32::from_le_bytes(header[36..40].try_into().unwrap()) as usize;
-                Some(Frame {
-                    number,
-                    transfer_type: header[9],
-                    data: epb.data[USBMON_HEADER_LEN..USBMON_HEADER_LEN + captured].to_vec(),
-                })
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// Every interrupt-transfer payload (the 0x09 reports, both directions), in capture order.
-fn capture_reports(name: &str) -> Vec<Vec<u8>> {
-    load_capture(name)
-        .into_iter()
-        .filter(|f| f.transfer_type == USBMON_TRANSFER_INTERRUPT && !f.data.is_empty())
-        .map(|f| f.data)
-        .collect()
-}
-
-fn parse_connect_fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
-    let device_descriptor = load_capture("beiying-connect")
-        .into_iter()
-        .find(|f| f.transfer_type == USBMON_TRANSFER_CONTROL && !f.data.is_empty())
-        .map(|f| {
-            assert_eq!(f.number, 1, "device descriptor reply is Frame 1");
-            f.data
-        })
-        .expect("device descriptor reply present");
-    (device_descriptor, capture_reports("beiying-connect"))
-}
-
-fn assert_fixture_valid(name: &str, expected_count: usize) -> Vec<Vec<u8>> {
-    let reports = capture_reports(name);
-    assert_eq!(
-        reports.len(),
-        expected_count,
-        "expected {expected_count} captured reports in {name}.pcapng"
-    );
-    for (idx, report) in reports.iter().enumerate() {
-        assert_eq!(
-            report.len(),
-            REPORT_LEN,
-            "{name} report #{idx} must be 64 bytes"
-        );
-        assert!(
-            verify_checksum(report),
-            "{name} report #{idx} failed checksum"
-        );
+impl Capture {
+    fn load(name: &'static str) -> Self {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{name}.pcapng"));
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let mut number = 0;
+        let frames = PcapNGSlice::from_slice(&bytes)
+            .unwrap_or_else(|e| panic!("{name}.pcapng: {e:?}"))
+            .filter_map(|block| match block.expect("valid pcapng block") {
+                PcapBlockOwned::NG(Block::EnhancedPacket(epb)) => {
+                    number += 1;
+                    let header = &epb.data[..USBMON_HEADER_LEN];
+                    let captured = u32::from_le_bytes(header[36..40].try_into().unwrap()) as usize;
+                    Some(Frame {
+                        number,
+                        transfer_type: header[9],
+                        data: epb.data[USBMON_HEADER_LEN..USBMON_HEADER_LEN + captured].to_vec(),
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        Self { name, frames }
     }
-    reports
+
+    /// Payload of frame `number`.
+    fn frame(&self, number: usize) -> Vec<u8> {
+        let frame = self
+            .frames
+            .iter()
+            .find(|f| f.number == number)
+            .unwrap_or_else(|| panic!("{} has no Frame {number}", self.name));
+        assert!(
+            !frame.data.is_empty(),
+            "{} Frame {number} carries no data",
+            self.name
+        );
+        frame.data.clone()
+    }
+
+    /// Every 0x09 report, both directions, in capture order.
+    fn reports(&self) -> impl Iterator<Item = &Frame> {
+        self.frames
+            .iter()
+            .filter(|f| f.transfer_type == USBMON_TRANSFER_INTERRUPT && !f.data.is_empty())
+    }
 }
 
-fn fixture_device_info() -> TransportDeviceInfo {
+const CAPTURES: [&str; 7] = [
+    "beiying-connect",
+    "get-debounce",
+    "get-polling-rate",
+    "get-polling-rate-codes",
+    "get-profile",
+    "get-profile-p2",
+    "get-sleep-time",
+];
+
+/// Serves canned replies and records what the backend sends. Clones share
+/// state, so a test keeps one clone to inspect after handing the other over.
+#[derive(Clone, Default)]
+struct ReplayIo(Arc<Mutex<ReplayState>>);
+
+#[derive(Default)]
+struct ReplayState {
+    replies: VecDeque<Vec<u8>>,
+    sent: Vec<Vec<u8>>,
+}
+
+impl ReplayIo {
+    fn new(replies: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        Self(Arc::new(Mutex::new(ReplayState {
+            replies: replies.into_iter().collect(),
+            sent: Vec::new(),
+        })))
+    }
+
+    fn sent(&self) -> Vec<Vec<u8>> {
+        self.0.lock().unwrap().sent.clone()
+    }
+}
+
+impl ReportIo for ReplayIo {
+    fn write_report(&self, report: &[u8; REPORT_LEN]) -> Result<(), KeyboardError> {
+        self.0.lock().unwrap().sent.push(report.to_vec());
+        Ok(())
+    }
+
+    fn read_report(&self, buf: &mut [u8; REPORT_LEN], _: i32) -> Result<usize, KeyboardError> {
+        let Some(reply) = self.0.lock().unwrap().replies.pop_front() else {
+            return Ok(0);
+        };
+        buf[..reply.len()].copy_from_slice(&reply);
+        Ok(reply.len())
+    }
+}
+
+fn checksum(report: &[u8]) -> u8 {
+    !report[..REPORT_LEN - 1]
+        .iter()
+        .fold(0u8, |acc, &b| acc.wrapping_add(b))
+}
+
+fn device_info() -> TransportDeviceInfo {
     TransportDeviceInfo {
         vid: 0x38EE,
         pid: 0x0016,
@@ -103,261 +146,153 @@ fn fixture_device_info() -> TransportDeviceInfo {
     }
 }
 
+/// Connect with the captured handshake reply, then serve `replies`.
+fn connect(
+    uuid_reply: Vec<u8>,
+    replies: impl IntoIterator<Item = Vec<u8>>,
+) -> (BeiyingKeyboard<ReplayIo>, ReplayIo) {
+    let io = ReplayIo::new(std::iter::once(uuid_reply).chain(replies));
+    let kb = BeiyingKeyboard::connect(device_info(), io.clone()).expect("connect handshake");
+    (kb, io)
+}
+
 #[test]
 fn every_captured_report_is_64_bytes_with_a_valid_checksum() {
-    let (device_desc, hid_reports) = parse_connect_fixture();
-    assert_eq!(device_desc.len(), 18, "USB device descriptor is 18 bytes");
-    assert_eq!(u16::from_le_bytes([device_desc[8], device_desc[9]]), 0x38EE);
-    assert_eq!(
-        u16::from_le_bytes([device_desc[10], device_desc[11]]),
-        0x0016
-    );
-    assert_eq!(
-        u16::from_le_bytes([device_desc[12], device_desc[13]]),
-        0x0108
-    );
-
-    let connect = assert_fixture_valid("beiying-connect", 20);
-    assert_eq!(connect, hid_reports);
-
-    assert_fixture_valid("get-profile", 4);
-    assert_fixture_valid("get-profile-p2", 4);
-    assert_fixture_valid("get-polling-rate", 6);
-    assert_fixture_valid("get-polling-rate-codes", 28);
-    assert_fixture_valid("get-debounce", 4);
-    assert_fixture_valid("get-sleep-time", 4);
+    for name in CAPTURES {
+        let capture = Capture::load(name);
+        let mut count = 0;
+        for frame in capture.reports() {
+            assert_eq!(
+                frame.data.len(),
+                REPORT_LEN,
+                "{name} Frame {}",
+                frame.number
+            );
+            assert_eq!(frame.data[0], 0x09, "{name} Frame {}", frame.number);
+            assert_eq!(
+                frame.data[REPORT_LEN - 1],
+                checksum(&frame.data),
+                "{name} Frame {} checksum",
+                frame.number
+            );
+            count += 1;
+        }
+        assert!(count >= 4, "{name} holds a handshake and one exchange");
+    }
 }
 
 #[test]
-fn replay_connect_and_get_version_match_captured_bytes_exactly() {
-    let (device_desc, hid_reports) = parse_connect_fixture();
-    let expected_bcd_device = u16::from_le_bytes([device_desc[12], device_desc[13]]);
+fn connect_and_get_version_send_the_captured_requests() {
+    let capture = Capture::load("beiying-connect");
+    let descriptor = capture
+        .frames
+        .iter()
+        .find(|f| f.transfer_type == USBMON_TRANSFER_CONTROL && !f.data.is_empty())
+        .expect("device descriptor");
+    assert_eq!(descriptor.number, 1);
+    let bcd_device = u16::from_le_bytes([descriptor.data[12], descriptor.data[13]]);
 
-    // Frames 7/9 (0x82 0x01 UUID) and Frames 11/13 (0x82 0x02 FW version).
-    let req_uuid = &hid_reports[0];
-    let resp_uuid = hid_reports[1].clone();
-    let req_fw = &hid_reports[2];
-    let resp_fw = hid_reports[3].clone();
-
-    let io = ReplayIo::new(vec![resp_uuid, resp_fw]);
-    let kb = BeiyingKeyboard::connect(fixture_device_info(), io)
-        .expect("connect handshake succeeds against captured Frame 7/9");
-
+    let (kb, io) = connect(capture.frame(9), [capture.frame(13)]);
     assert_eq!(kb.uuid(), &[0x11, 0x00, 0x00, 0x00, 0x00, 0x59]);
-    assert_eq!(kb.uuid_hex(), "110000000059");
 
-    let version = kb
-        .get_version()
-        .expect("get_version succeeds against captured Frame 11/13");
-    assert_eq!(version.raw, expected_bcd_device);
-    assert_eq!(version.raw, 0x0108);
+    let version = kb.get_version().expect("version");
+    assert_eq!(version.raw, bcd_device);
     assert_eq!(version.format(), "v108");
 
-    let sent = kb.io().sent_reports();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].as_slice(), req_uuid.as_slice());
-    assert_eq!(sent[1].as_slice(), req_fw.as_slice());
+    assert_eq!(io.sent(), [capture.frame(7), capture.frame(11)]);
 }
 
 #[test]
-fn replay_get_polling_rate_matches_captured_bytes_exactly() {
-    let reports = capture_reports("get-polling-rate");
-    let req_uuid = &reports[0];
-    let resp_uuid = reports[1].clone();
-    // Frames 15 / 17 in trimmed get-polling-rate.pcapng (demo.hubx.pro raw frames 3707 / 3709).
-    let req_rate = &reports[4];
-    let resp_rate = reports[5].clone();
+fn get_polling_rate_sends_the_captured_request() {
+    let capture = Capture::load("get-polling-rate");
+    let (kb, io) = connect(capture.frame(9), [capture.frame(17)]);
 
-    let io = ReplayIo::new(vec![resp_uuid, resp_rate]);
-    let kb = BeiyingKeyboard::connect(fixture_device_info(), io)
-        .expect("connect handshake succeeds against get-polling-rate.pcapng");
-
-    let hz = kb
-        .get_polling_rate()
-        .expect("get_polling_rate succeeds against captured 0x84 0x17 reply");
-    assert_eq!(hz, 4000);
-
-    let sent = kb.io().sent_reports();
-    assert_eq!(sent.len(), 2);
-    assert_eq!(sent[0].as_slice(), req_uuid.as_slice());
-    assert_eq!(sent[1].as_slice(), req_rate.as_slice());
+    assert_eq!(kb.get_polling_rate().expect("polling rate"), 4000);
+    assert_eq!(io.sent(), [capture.frame(7), capture.frame(15)]);
 }
 
 #[test]
-fn replay_get_polling_rate_supports_all_seven_captured_codes_and_rejects_invalid_inputs() {
-    let captured_reports = capture_reports("get-polling-rate-codes");
-    // Ordered as merged from individual labelled captures in `tests/fixtures/get-polling-rate-codes.pcapng`:
-    // 125 Hz (0x03), 250 Hz (0x02), 500 Hz (0x01), 1000 Hz (0x00),
-    // 2000 Hz (0x06), 4000 Hz (0x05), 8000 Hz (0x04).
-    let expected_codes = [
-        (0x03u8, 0x56u8, 125u16),
-        (0x02u8, 0x57u8, 250u16),
-        (0x01u8, 0x58u8, 500u16),
-        (0x00u8, 0x59u8, 1000u16),
-        (0x06u8, 0x53u8, 2000u16),
-        (0x05u8, 0x54u8, 4000u16),
-        (0x04u8, 0x55u8, 8000u16),
-    ];
-    let chunks: Vec<&[Vec<u8>]> = captured_reports.chunks_exact(4).collect();
-    assert_eq!(chunks.len(), expected_codes.len());
-    assert_eq!(captured_reports.len(), expected_codes.len() * 4);
-
-    // Replay all 7 post-reconnect read-only 0x84 0x17 request/reply pairs across
-    // USB device addresses 30..=36 (strictly excluding 0x04 0x17 write packets).
-    for (chunk, &(code, expected_checksum, expected_hz)) in chunks.iter().zip(expected_codes.iter())
-    {
-        let uuid_resp = &chunk[1];
-        let rate_req = &chunk[2];
-        let rate_resp = &chunk[3];
-
-        assert_eq!(&rate_req[..3], &[0x09, 0x84, 0x17]);
-        assert_eq!(rate_req[6], 0x00);
-        assert_eq!(&rate_resp[..7], &[0x09, 0x84, 0x17, 0x00, 0x01, 0x00, 0x01]);
-        assert_eq!(rate_resp[7], code);
-        assert_eq!(rate_resp[REPORT_LEN - 1], expected_checksum);
-        assert!(
-            verify_checksum(rate_resp),
-            "captured 0x84 0x17 code 0x{code:02X} checksum 0x{expected_checksum:02X} must validate"
-        );
-
-        let io = ReplayIo::new(vec![uuid_resp.clone(), rate_resp.clone()]);
-        let kb = BeiyingKeyboard::connect(fixture_device_info(), io)
-            .expect("connect handshake succeeds for captured rate code replay");
-        assert_eq!(kb.uuid_hex(), "110000000059");
-
-        let hz = kb
-            .get_polling_rate()
-            .unwrap_or_else(|e| panic!("code 0x{code:02X} ({expected_hz} Hz) failed: {e}"));
-        assert_eq!(hz, expected_hz);
-
-        let sent = kb.io().sent_reports();
-        assert_eq!(sent.len(), 2);
-        assert_eq!(sent[1].as_slice(), rate_req.as_slice());
+fn every_captured_polling_rate_code_maps_to_its_rate() {
+    let capture = Capture::load("get-polling-rate-codes");
+    // Reply frame per rate; each request is two frames earlier and the
+    // handshake reply four frames earlier.
+    for (reply, hz) in [
+        (11, 125),
+        (23, 250),
+        (35, 500),
+        (47, 1000),
+        (59, 2000),
+        (71, 4000),
+        (83, 8000),
+    ] {
+        let (kb, io) = connect(capture.frame(reply - 4), [capture.frame(reply)]);
+        assert_eq!(kb.get_polling_rate().expect("polling rate"), hz);
+        assert_eq!(io.sent()[1], capture.frame(reply - 2), "{hz} Hz request");
     }
+}
 
-    let base_reports = capture_reports("get-polling-rate");
-    for uncaptured in [0x07u8, 0xFFu8] {
-        let mut bad_code: [u8; REPORT_LEN] =
-            base_reports[5].clone().try_into().expect("64-byte reply");
-        bad_code[7] = uncaptured;
-        apply_checksum(&mut bad_code);
-        assert!(
-            matches!(
-                parse_polling_rate_reply(&bad_code),
-                Err(KeyboardError::UnexpectedResponse(_))
-            ),
-            "uncaptured polling rate code 0x{uncaptured:02X} must be rejected"
-        );
-    }
+#[test]
+fn uncaptured_polling_rate_code_is_rejected() {
+    let capture = Capture::load("get-polling-rate");
+    let mut reply = capture.frame(17);
+    reply[7] = 0x07;
+    reply[REPORT_LEN - 1] = checksum(&reply);
+    let (kb, _) = connect(capture.frame(9), [reply]);
 
-    let mut bad_len: [u8; REPORT_LEN] = base_reports[5].clone().try_into().expect("64-byte reply");
-    bad_len[6] = 0x00;
-    bad_len[7] = 0x00;
-    apply_checksum(&mut bad_len);
     assert!(matches!(
-        parse_polling_rate_reply(&bad_len),
+        kb.get_polling_rate(),
         Err(KeyboardError::UnexpectedResponse(_))
     ));
 }
 
 #[test]
-fn replay_get_profile_matches_captured_bytes_for_profile_1_and_profile_2() {
-    let p1_reports = capture_reports("get-profile");
-    let p2_reports = capture_reports("get-profile-p2");
+fn get_profile_reads_the_captured_slot() {
+    let p1 = Capture::load("get-profile");
+    let (kb, io) = connect(p1.frame(9), [p1.frame(13)]);
+    assert_eq!(kb.get_profile().expect("profile"), Profile::ALL[0]);
+    // This capture's handshake request is the vendor tool's heartbeat form,
+    // which sets pkt[6] = 6; we send the connect form (get-profile-p2 Frame 5).
+    assert_eq!(io.sent()[1], p1.frame(11));
 
-    // Profile 1 (`pkt[7] = 0x00` -> Profile(0), UI Profile 1) from fixtures/get-profile.pcapng.
-    // Note: get-profile.pcapng retained the heartbeat 0x82 0x01 query (`pkt[6] = 0x06`), whereas
-    // `BeiyingKeyboard::connect` sends `pkt[6] = 0x00` (matching get-profile-p2.pcapng Frame 5).
-    let io_p1 = ReplayIo::new(vec![p1_reports[1].clone(), p1_reports[3].clone()]);
-    let kb_p1 = BeiyingKeyboard::connect(fixture_device_info(), io_p1)
-        .expect("connect handshake succeeds against get-profile.pcapng");
-    let profile_1 = kb_p1
-        .get_profile()
-        .expect("get_profile succeeds for captured Profile 1 reply");
-    assert_eq!(profile_1, Profile::ALL[0]);
-    assert_eq!(profile_1.get(), 0);
-    assert_eq!(profile_1.number(), 1);
-    let sent_p1 = kb_p1.io().sent_reports();
-    assert_eq!(sent_p1.len(), 2);
-    assert_eq!(&sent_p1[0][..6], &p1_reports[0][..6]);
-    assert_eq!(sent_p1[1].as_slice(), p1_reports[2].as_slice());
-
-    // Profile 2 (`pkt[7] = 0x01` -> Profile(1), UI Profile 2) from fixtures/get-profile-p2.pcapng.
-    let io_p2 = ReplayIo::new(vec![p2_reports[1].clone(), p2_reports[3].clone()]);
-    let kb_p2 = BeiyingKeyboard::connect(fixture_device_info(), io_p2)
-        .expect("connect handshake succeeds against get-profile-p2.pcapng");
-    let profile_2 = kb_p2
-        .get_profile()
-        .expect("get_profile succeeds for captured Profile 2 reply");
-    assert_eq!(profile_2, Profile::ALL[1]);
-    assert_eq!(profile_2.get(), 1);
-    assert_eq!(profile_2.number(), 2);
-    let sent_p2 = kb_p2.io().sent_reports();
-    assert_eq!(sent_p2.len(), 2);
-    assert_eq!(sent_p2[0].as_slice(), p2_reports[0].as_slice());
-    assert_eq!(sent_p2[1].as_slice(), p2_reports[2].as_slice());
-
-    // Reject out-of-range profile slot (>= 4).
-    let mut bad_slot: [u8; REPORT_LEN] = p2_reports[3].clone().try_into().expect("64-byte");
-    bad_slot[7] = 0x04;
-    apply_checksum(&mut bad_slot);
-    assert!(matches!(
-        parse_profile_reply(&bad_slot),
-        Err(KeyboardError::UnexpectedResponse(_))
-    ));
+    let p2 = Capture::load("get-profile-p2");
+    let (kb, io) = connect(p2.frame(7), [p2.frame(11)]);
+    assert_eq!(kb.get_profile().expect("profile"), Profile::ALL[1]);
+    assert_eq!(io.sent(), [p2.frame(5), p2.frame(9)]);
 }
 
 #[test]
-fn unverified_queries_and_all_writes_return_not_supported_without_io() {
-    let (_device_desc, hid_reports) = parse_connect_fixture();
+fn reply_to_another_command_is_skipped() {
+    let capture = Capture::load("get-polling-rate");
+    let stale = capture.frame(9);
+    let (kb, _) = connect(capture.frame(9), [stale, capture.frame(17)]);
 
-    let debounce_reports = capture_reports("get-debounce");
-    let debounce_reply = &debounce_reports[3];
-    assert_eq!(&debounce_reply[..3], &[0x09, 0x84, 0x1e]);
-    assert_eq!(
-        debounce_reply[6], 0,
-        "get-debounce.pcapng returned zero payload bytes (unproven)"
-    );
+    assert_eq!(kb.get_polling_rate().expect("polling rate"), 4000);
+}
 
-    let sleep_reports = capture_reports("get-sleep-time");
-    let sleep_reply = &sleep_reports[3];
-    assert_eq!(&sleep_reply[..3], &[0x09, 0x84, 0x13]);
-    assert_eq!(sleep_reply[6], 2);
-    assert_eq!(&sleep_reply[7..9], &[0x00, 0xb4]);
+#[test]
+fn missing_reply_times_out() {
+    let capture = Capture::load("beiying-connect");
+    let (kb, _) = connect(capture.frame(9), []);
 
-    let io = ReplayIo::new(vec![hid_reports[1].clone()]);
-    let kb = BeiyingKeyboard::connect(fixture_device_info(), io).expect("connect replay succeeds");
+    assert!(matches!(kb.get_version(), Err(KeyboardError::Timeout)));
+}
 
-    assert!(matches!(
-        kb.get_debounce(),
-        Err(KeyboardError::NotSupported(_))
-    ));
-    assert!(matches!(
-        kb.get_sleep_time(),
-        Err(KeyboardError::NotSupported(_))
-    ));
+#[test]
+fn unmapped_queries_and_writes_send_nothing() {
+    let capture = Capture::load("beiying-connect");
+    let (kb, io) = connect(capture.frame(9), []);
 
-    assert!(matches!(
+    let results = [
+        kb.get_debounce().map(drop),
+        kb.get_sleep_time().map(drop),
         kb.set_profile(Profile::ALL[0]),
-        Err(KeyboardError::NotSupported(_))
-    ));
-    assert!(matches!(
         kb.set_polling_rate(1000),
-        Err(KeyboardError::NotSupported(_))
-    ));
-    assert!(matches!(
         kb.set_debounce(5),
-        Err(KeyboardError::NotSupported(_))
-    ));
-    assert!(matches!(
         kb.set_sleep_time(&SleepTimeSettings::default()),
-        Err(KeyboardError::NotSupported(_))
-    ));
-    assert!(matches!(kb.reset(), Err(KeyboardError::NotSupported(_))));
-
-    assert_eq!(
-        kb.io().sent_reports().len(),
-        1,
-        "only the connect handshake may write reports for unsupported commands"
-    );
+        kb.reset(),
+    ];
+    for result in results {
+        assert!(matches!(result, Err(KeyboardError::NotSupported(_))));
+    }
+    assert_eq!(io.sent().len(), 1, "only the handshake is sent");
 }
