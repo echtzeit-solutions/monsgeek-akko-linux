@@ -1,11 +1,8 @@
 //! Shenzhen Beiying / BYTech (`Report ID 0x09`) keyboard backend.
 //!
-//! Covers the vendor-tool-verified Phase 1 getters from `docs/BACKENDS.md`
-//! (`device_info`, `get_version`, `get_profile`, `get_polling_rate` for all
-//! seven captured Hz wire codes `0x00..=0x06`) backed by captured USB fixtures
-//! in `tests/fixtures/`. The owner-confirmed unsupported debounce and sleep-time
-//! settings on the tested wired TAC75 HE (`get_debounce`, `get_sleep_time`),
-//! plus all write/reset methods, return [`KeyboardError::NotSupported`].
+//! Phase 1 of `docs/BACKENDS.md`: the read-only getters whose request and reply
+//! are captured in `tests/fixtures/` (`get_version`, `get_profile`,
+//! `get_polling_rate`). Everything else returns [`KeyboardError::NotSupported`].
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -255,34 +252,18 @@ pub fn parse_uuid_reply(report: &[u8]) -> Result<[u8; UUID_LEN], KeyboardError> 
     }
     let mut uuid = [0u8; UUID_LEN];
     uuid.copy_from_slice(&report[HEADER_LEN..HEADER_LEN + UUID_LEN]);
-    if uuid == [0u8; UUID_LEN] {
-        return Err(KeyboardError::UnexpectedResponse(
-            "Beiying device returned all-zero UUID in 0x82 0x01 reply".into(),
-        ));
-    }
     Ok(uuid)
 }
 
 /// Parse the 2-byte little-endian firmware version from a `0x82 0x02` reply
 /// (`tests/fixtures/beiying-connect.pcapng`, Frame 13).
 ///
-/// Accepts `pkt[6] == 0` (observed in Frame 13: `09 82 02 00 01 00 00 08 01 ... 68`)
-/// as well as `pkt[6] >= 2` (observed when the firmware populates the length byte),
-/// reading `u16::from_le_bytes([report[7], report[8]])`.
+/// The captured reply leaves the length byte `pkt[6]` at 0 (Frame 13:
+/// `09 82 02 00 01 00 00 08 01 ... 68`), so the version is read from `pkt[7..9]`
+/// without consulting it.
 pub fn parse_firmware_version_reply(report: &[u8]) -> Result<FirmwareVersion, KeyboardError> {
     validate_reply_header(report, CMD_DEVICE_QUERY, SUBCMD_FIRMWARE_VERSION)?;
-    let declared_len = report[6];
-    if declared_len != 0 && declared_len < 2 {
-        return Err(KeyboardError::UnexpectedResponse(format!(
-            "Unexpected payload length {declared_len} in 0x82 0x02 firmware reply"
-        )));
-    }
     let raw = u16::from_le_bytes([report[HEADER_LEN], report[HEADER_LEN + 1]]);
-    if raw == 0 {
-        return Err(KeyboardError::UnexpectedResponse(
-            "Beiying device returned zero firmware version in 0x82 0x02 reply".into(),
-        ));
-    }
     Ok(FirmwareVersion::new(raw))
 }
 
@@ -315,17 +296,10 @@ pub fn parse_polling_rate_reply(report: &[u8]) -> Result<u16, KeyboardError> {
 /// (`tests/fixtures/get-profile.pcapng` Frame 13 and
 /// `tests/fixtures/get-profile-p2.pcapng` Frame 11).
 ///
-/// Accepts `pkt[6] == 0` (observed on firmware `v108` across Profile 1 `0x00`,
-/// Profile 2 `0x01`, and Profile 3 `0x02`) as well as populated `pkt[6] == 1`,
-/// reading the 0-based profile slot at `pkt[7]` (`report[HEADER_LEN]`).
+/// The captured replies leave the length byte `pkt[6]` at 0, so the 0-based
+/// profile slot is read from `pkt[7]` without consulting it.
 pub fn parse_profile_reply(report: &[u8]) -> Result<Profile, KeyboardError> {
     validate_reply_header(report, CMD_PROFILE_QUERY, SUBCMD_ACTIVE_PROFILE)?;
-    let declared_len = report[6];
-    if declared_len != 0 && declared_len != 1 {
-        return Err(KeyboardError::UnexpectedResponse(format!(
-            "Unexpected payload length {declared_len} in 0x90 0x00 profile reply"
-        )));
-    }
     let raw = report[HEADER_LEN];
     Profile::try_from(raw).map_err(|msg| {
         KeyboardError::UnexpectedResponse(format!(
@@ -614,7 +588,8 @@ impl<I: ReportIo + 'static> Keyboard for BeiyingKeyboard<I> {
 
     fn get_debounce(&self) -> Result<u8, KeyboardError> {
         Err(KeyboardError::NotSupported(
-            "The tested wired TAC75 HE has no traditional debounce setting; Hall-effect deadzone is a separate feature".into(),
+            "Beiying debounce is not mapped yet: the captured 0x84 0x1E reply carries no payload"
+                .into(),
         ))
     }
 
@@ -626,7 +601,8 @@ impl<I: ReportIo + 'static> Keyboard for BeiyingKeyboard<I> {
 
     fn get_sleep_time(&self) -> Result<SleepTimeSettings, KeyboardError> {
         Err(KeyboardError::NotSupported(
-            "The tested wired TAC75 HE has no SleepTimeSettings feature; the opaque 0x84 0x13 reply is not mapped".into(),
+            "Beiying sleep timeout is not mapped yet: the 2-byte 0x84 0x13 reply is not decoded"
+                .into(),
         ))
     }
 

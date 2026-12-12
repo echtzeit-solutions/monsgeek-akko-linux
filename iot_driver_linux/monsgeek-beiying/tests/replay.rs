@@ -6,10 +6,10 @@ use pcap_parser::pcapng::Block;
 use pcap_parser::{PcapBlockOwned, PcapNGSlice};
 
 use monsgeek_beiying::{
-    BeiyingKeyboard, REPORT_LEN, ReplayIo, apply_checksum, parse_firmware_version_reply,
-    parse_polling_rate_reply, parse_profile_reply, verify_checksum,
+    BeiyingKeyboard, REPORT_LEN, ReplayIo, apply_checksum, parse_polling_rate_reply,
+    parse_profile_reply, verify_checksum,
 };
-use monsgeek_keyboard::{FirmwareVersion, Keyboard, KeyboardError, SleepTimeSettings};
+use monsgeek_keyboard::{Keyboard, KeyboardError, SleepTimeSettings};
 use monsgeek_transport::protocol::Profile;
 use monsgeek_transport::{TransportDeviceInfo, TransportType};
 
@@ -160,24 +160,6 @@ fn replay_connect_and_get_version_match_captured_bytes_exactly() {
 }
 
 #[test]
-fn firmware_version_parser_accepts_populated_length_byte() {
-    let mut report = [0u8; REPORT_LEN];
-    report[0] = 0x09;
-    report[1] = 0x82;
-    report[2] = 0x02;
-    report[4] = 0x01;
-    report[5] = 0x00;
-    report[6] = 0x02;
-    report[7] = 0x08;
-    report[8] = 0x01;
-    report[63] = 0x66;
-
-    let version = parse_firmware_version_reply(&report).expect("len=2 reply must parse");
-    assert_eq!(version.raw, FirmwareVersion::new(0x0108).raw);
-    assert_eq!(version.format(), "v108");
-}
-
-#[test]
 fn replay_get_polling_rate_matches_captured_bytes_exactly() {
     let reports = capture_reports("get-polling-rate");
     let req_uuid = &reports[0];
@@ -315,30 +297,12 @@ fn replay_get_profile_matches_captured_bytes_for_profile_1_and_profile_2() {
     assert_eq!(sent_p2[0].as_slice(), p2_reports[0].as_slice());
     assert_eq!(sent_p2[1].as_slice(), p2_reports[2].as_slice());
 
-    // Accept populated length `pkt[6] = 0x01` as well (e.g. Profile 3 -> `0x02`).
-    let mut populated_len: [u8; REPORT_LEN] = p2_reports[3].clone().try_into().expect("64-byte");
-    populated_len[6] = 0x01;
-    populated_len[7] = 0x02;
-    apply_checksum(&mut populated_len);
-    let profile_3 = parse_profile_reply(&populated_len).expect("len=1 profile reply must parse");
-    assert_eq!(profile_3, Profile::ALL[2]);
-    assert_eq!(profile_3.number(), 3);
-
     // Reject out-of-range profile slot (>= 4).
     let mut bad_slot: [u8; REPORT_LEN] = p2_reports[3].clone().try_into().expect("64-byte");
     bad_slot[7] = 0x04;
     apply_checksum(&mut bad_slot);
     assert!(matches!(
         parse_profile_reply(&bad_slot),
-        Err(KeyboardError::UnexpectedResponse(_))
-    ));
-
-    // Reject invalid declared payload length (> 1).
-    let mut bad_len: [u8; REPORT_LEN] = p2_reports[3].clone().try_into().expect("64-byte");
-    bad_len[6] = 0x02;
-    apply_checksum(&mut bad_len);
-    assert!(matches!(
-        parse_profile_reply(&bad_len),
         Err(KeyboardError::UnexpectedResponse(_))
     ));
 }
