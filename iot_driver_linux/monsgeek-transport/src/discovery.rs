@@ -20,7 +20,50 @@ use crate::hid_dongle::HidDongleTransport;
 use crate::hid_wired::HidWiredTransport;
 use crate::printer::{Printer, PrinterConfig};
 use crate::protocol::device;
-use crate::types::{DiscoveredDevice, DiscoveryEvent, TransportDeviceInfo, TransportType};
+use crate::types::{
+    DiscoveredDevice, DiscoveryEvent, KeyboardProtocol, TransportDeviceInfo, TransportType,
+};
+
+/// Start of the Beiying vendor collection: usage page 0xFF60, usage 0x61,
+/// application collection, Report ID 0x09 (`tests/fixtures/beiying_tac75_if2.hex`).
+/// QMK raw HID uses the same usage page and usage without a report ID, so the
+/// `85 09` is what tells the two apart.
+const BEIYING_DESCRIPTOR_SIGNATURE: [u8; 9] =
+    [0x06, 0x60, 0xFF, 0x09, 0x61, 0xA1, 0x01, 0x85, 0x09];
+
+fn is_rongyuan_feature_usage(usage_page: u16, usage: u16) -> bool {
+    device::is_vendor_usage_page(usage_page) && usage == device::USAGE_FEATURE
+}
+
+/// The protocol a USB HID interface speaks, if any. RongYuan interfaces are
+/// recognised by usage alone; the report descriptor is fetched only for the
+/// usage Beiying shares with QMK raw HID.
+fn classify_usb_interface(
+    usage_page: u16,
+    usage: u16,
+    report_descriptor: impl FnOnce() -> Option<Vec<u8>>,
+) -> Option<KeyboardProtocol> {
+    if is_rongyuan_feature_usage(usage_page, usage) {
+        return Some(KeyboardProtocol::RongYuan);
+    }
+    (usage_page == 0xFF60
+        && usage == 0x0061
+        && report_descriptor()?
+            .windows(BEIYING_DESCRIPTOR_SIGNATURE.len())
+            .any(|w| w == BEIYING_DESCRIPTOR_SIGNATURE))
+    .then_some(KeyboardProtocol::Beiying)
+}
+
+/// `/sys/class/hidraw/<node>` for a `/dev/hidrawN` path.
+fn hidraw_sysfs_dir(hidraw_path: &str) -> Option<std::path::PathBuf> {
+    let devname = std::path::Path::new(hidraw_path).file_name()?;
+    Some(std::path::Path::new("/sys/class/hidraw").join(devname))
+}
+
+/// The kernel's cached copy of the report descriptor; does not open the device.
+fn hidraw_report_descriptor(hidraw_path: &str) -> Option<Vec<u8>> {
+    std::fs::read(hidraw_sysfs_dir(hidraw_path)?.join("device/report_descriptor")).ok()
+}
 
 /// Device discovery abstraction
 pub trait DeviceDiscovery: Send + Sync {
@@ -78,8 +121,7 @@ impl HidDiscovery {
 
     /// Check if this is the USB feature interface (vendor usage page, usage 0x02)
     fn is_usb_feature_interface(device_info: &hidapi::DeviceInfo) -> bool {
-        device::is_vendor_usage_page(device_info.usage_page())
-            && device_info.usage() == device::USAGE_FEATURE
+        is_rongyuan_feature_usage(device_info.usage_page(), device_info.usage())
     }
 
     /// Check if this is the Bluetooth vendor interface (usage 0x0202, page 0xFF55)
@@ -98,9 +140,7 @@ impl HidDiscovery {
     /// e.g., `/sys/devices/.../usb9/9-2/9-2:1.2/0003:3151:5030.065C/hidraw/hidraw10`
     /// returns `"9-2"` — the USB port, shared by all interfaces of the same device.
     fn usb_bus_location(hidraw_path: &str) -> Option<String> {
-        // Read the sysfs path for this hidraw device
-        let devname = std::path::Path::new(hidraw_path).file_name()?.to_str()?;
-        let sysfs = std::fs::read_link(format!("/sys/class/hidraw/{}", devname)).ok()?;
+        let sysfs = std::fs::read_link(hidraw_sysfs_dir(hidraw_path)?).ok()?;
         let sysfs_str = sysfs.to_string_lossy();
         // Find the USB port segment (e.g., "9-2" in ".../usb9/9-2/9-2:1.2/...")
         for component in sysfs_str.split('/') {
@@ -203,17 +243,17 @@ impl DeviceDiscovery for HidDiscovery {
             // Determine transport type based on bus type and PID
             let is_bluetooth = is_bluetooth_bus(device_info);
 
-            // For Bluetooth: look for vendor interface (usage 0x0202, page 0xFF55)
-            // For USB: look for feature interface (vendor usage page, usage 0x02)
-            let is_target_interface = if is_bluetooth {
+            let protocol = if is_bluetooth {
                 Self::is_bluetooth_vendor_interface(device_info)
+                    .then_some(KeyboardProtocol::RongYuan)
             } else {
-                Self::is_usb_feature_interface(device_info)
+                classify_usb_interface(device_info.usage_page(), device_info.usage(), || {
+                    hidraw_report_descriptor(&device_info.path().to_string_lossy())
+                })
             };
-
-            if !is_target_interface {
+            let Some(protocol) = protocol else {
                 continue;
-            }
+            };
 
             // Authoritative PID list first; fall back to a product-string
             // heuristic so dongles with an unrecognized PID are still treated
@@ -249,6 +289,7 @@ impl DeviceDiscovery for HidDiscovery {
                     serial,
                     product_name,
                 },
+                protocol,
             });
         }
 
@@ -257,6 +298,9 @@ impl DeviceDiscovery for HidDiscovery {
     }
 
     fn open_device(&self, device: &DiscoveredDevice) -> Result<Arc<dyn Transport>, TransportError> {
+        if device.protocol != KeyboardProtocol::RongYuan {
+            return Err(TransportError::NotRongYuan(device.protocol));
+        }
         let api = HidApi::new().map_err(|e| TransportError::HidError(e.to_string()))?;
 
         // Create appropriate transport based on type
@@ -629,4 +673,63 @@ pub fn format_device_list(labels: &[crate::types::DeviceLabel]) -> String {
         out.push_str(&format!("{label}\n"));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(hex: &str) -> Vec<u8> {
+        hex.split_ascii_whitespace()
+            .map(|byte| u8::from_str_radix(byte, 16).expect("valid hex fixture"))
+            .collect()
+    }
+
+    #[test]
+    fn captured_descriptors_classify_as_their_own_protocol() {
+        let beiying = || {
+            Some(fixture(include_str!(
+                "../tests/fixtures/beiying_tac75_if2.hex"
+            )))
+        };
+        let rongyuan = || {
+            Some(fixture(include_str!(
+                "../tests/fixtures/rongyuan_m1_v5_if2.hex"
+            )))
+        };
+
+        assert_eq!(
+            classify_usb_interface(0xFFFF, 0x0002, || panic!("RongYuan needs no descriptor")),
+            Some(KeyboardProtocol::RongYuan)
+        );
+        assert_eq!(
+            classify_usb_interface(0xFF60, 0x0061, beiying),
+            Some(KeyboardProtocol::Beiying)
+        );
+        // Same usage, other descriptor (RongYuan's here, QMK raw HID in the wild).
+        assert_eq!(classify_usb_interface(0xFF60, 0x0061, rongyuan), None);
+        assert_eq!(classify_usb_interface(0xFF60, 0x0062, beiying), None);
+        assert_eq!(classify_usb_interface(0xFF60, 0x0061, || None), None);
+    }
+
+    #[test]
+    fn beiying_device_is_never_opened_as_a_rongyuan_transport() {
+        let device = DiscoveredDevice {
+            info: TransportDeviceInfo {
+                vid: 0x38EE,
+                pid: 0x0016,
+                is_dongle: false,
+                transport_type: TransportType::HidWired,
+                device_path: String::new(),
+                serial: None,
+                product_name: Some("TAC75 HE".into()),
+            },
+            protocol: KeyboardProtocol::Beiying,
+        };
+
+        assert!(matches!(
+            HidDiscovery::new().open_device(&device),
+            Err(TransportError::NotRongYuan(KeyboardProtocol::Beiying))
+        ));
+    }
 }

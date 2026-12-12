@@ -33,12 +33,13 @@ pub mod userpic;
 pub mod utility;
 
 use iot_driver::protocol::{self, cmd};
+use monsgeek_beiying::BeiyingKeyboard;
 use monsgeek_keyboard::settings::FirmwareVersion;
 use monsgeek_keyboard::{Keyboard, RyKeyboard};
 use monsgeek_transport::protocol::Profile;
 use monsgeek_transport::{
-    DeviceDiscovery, FlowControlTransport, HidDiscovery, HidResponse, PacketFilter, PrinterConfig,
-    Transport, format_device_list,
+    DeviceDiscovery, FlowControlTransport, HidDiscovery, HidResponse, KeyboardProtocol,
+    PacketFilter, PrinterConfig, Transport, format_device_list,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -186,13 +187,17 @@ pub(crate) fn query_device_id(flow: &FlowControlTransport) -> Option<i32> {
 /// Open the selected keyboard with whichever backend speaks its protocol.
 ///
 /// This is where the CLI chooses a backend: discovery selects the device, then
-/// the branch on how discovery classified it opens the matching backend. Every
-/// board discovery finds today speaks the RongYuan protocol, so there is one arm.
+/// the branch on how discovery classified it opens the matching backend.
 pub fn open_keyboard(ctx: &CmdCtx) -> Result<Box<dyn Keyboard>, Box<dyn std::error::Error>> {
     let discovery = hid_discovery(ctx);
     let device = resolve_device(&discovery, ctx.device_selector())?;
-    let flow = Arc::new(FlowControlTransport::new(discovery.open_device(&device)?));
-    Ok(Box::new(build_ry_keyboard(flow)?))
+    match device.protocol {
+        KeyboardProtocol::Beiying => Ok(Box::new(BeiyingKeyboard::open(device.info)?)),
+        KeyboardProtocol::RongYuan => {
+            let flow = Arc::new(FlowControlTransport::new(discovery.open_device(&device)?));
+            Ok(Box::new(build_ry_keyboard(flow)?))
+        }
+    }
 }
 
 /// Open the selected keyboard for a feature only the RongYuan protocol has.

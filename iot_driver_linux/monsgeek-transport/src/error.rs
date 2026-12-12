@@ -35,6 +35,11 @@ pub enum TransportError {
     #[error("Keyboard not responding via dongle")]
     KeyboardOffline,
 
+    /// Discovery classified the device as another protocol; it has no
+    /// RongYuan transport.
+    #[error("{0:?} keyboards do not speak the RongYuan protocol")]
+    NotRongYuan(crate::types::KeyboardProtocol),
+
     // Generic
     #[error("Internal error: {0}")]
     Internal(String),
