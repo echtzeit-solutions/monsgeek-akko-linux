@@ -77,11 +77,12 @@ Each phase ships three kinds of evidence:
 - **Fixtures.** Captures of the vendor's own tool doing the operation, checked
   in under `iot_driver_linux/<backend crate>/tests/fixtures/`, trimmed to the
   relevant exchange. Wireshark + USBPcap on Windows or `usbmon` on Linux
-  (WebHID in Chromium) both work; keep the original `.pcapng` and a small text
-  rendering of the request/reply pairs.
+  (WebHID in Chromium) both work. Check in the `.pcapng` only: the replay tests
+  read it directly (see `monsgeek-beiying/tests/replay.rs`), and code comments
+  cite its Wireshark frame numbers. No text renderings.
 - **Replay tests.** Put the backend's raw I/O behind a small trait (write one
   report, read one report with a timeout) with a hidapi implementation and a
-  replay implementation that serves the fixture's replies. Tests then drive the
+  replay implementation in the tests that serves the fixture's replies. Tests then drive the
   real backend code against captured bytes: request bytes must match exactly and
   parsed values must match what the vendor tool showed.
 - **A hardware transcript** pasted into the PR: the `iot_driver` commands the
