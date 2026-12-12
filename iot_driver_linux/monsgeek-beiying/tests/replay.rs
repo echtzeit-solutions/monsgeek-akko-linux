@@ -2,6 +2,9 @@
 
 use std::path::Path;
 
+use pcap_parser::pcapng::Block;
+use pcap_parser::{PcapBlockOwned, PcapNGSlice};
+
 use monsgeek_beiying::{
     BeiyingKeyboard, REPORT_LEN, ReplayIo, apply_checksum, parse_firmware_version_reply,
     parse_polling_rate_reply, parse_profile_reply, verify_checksum,
@@ -10,74 +13,79 @@ use monsgeek_keyboard::{FirmwareVersion, Keyboard, KeyboardError, SleepTimeSetti
 use monsgeek_transport::protocol::Profile;
 use monsgeek_transport::{TransportDeviceInfo, TransportType};
 
-fn decode_hex_bytes(hex: &str) -> Vec<u8> {
-    let clean = hex.trim();
-    assert_eq!(clean.len() % 2, 0, "odd hex length");
-    clean
-        .as_bytes()
-        .chunks_exact(2)
-        .map(|pair| {
-            let hi = (pair[0] as char).to_digit(16).expect("valid hex digit");
-            let lo = (pair[1] as char).to_digit(16).expect("valid hex digit");
-            ((hi << 4) | lo) as u8
+/// One frame of a Linux usbmon capture (`LINKTYPE_USB_LINUX_MMAPPED`). `number` is
+/// the Wireshark frame number, so tests and code comments cite the same frames.
+struct Frame {
+    number: usize,
+    transfer_type: u8,
+    data: Vec<u8>,
+}
+
+const USBMON_HEADER_LEN: usize = 64;
+const USBMON_TRANSFER_INTERRUPT: u8 = 1;
+const USBMON_TRANSFER_CONTROL: u8 = 2;
+
+fn load_capture(name: &str) -> Vec<Frame> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(format!("{name}.pcapng"));
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut number = 0;
+    PcapNGSlice::from_slice(&bytes)
+        .unwrap_or_else(|e| panic!("{name}.pcapng: {e:?}"))
+        .filter_map(|block| match block.expect("valid pcapng block") {
+            PcapBlockOwned::NG(Block::EnhancedPacket(epb)) => {
+                number += 1;
+                let header = &epb.data[..USBMON_HEADER_LEN];
+                let captured = u32::from_le_bytes(header[36..40].try_into().unwrap()) as usize;
+                Some(Frame {
+                    number,
+                    transfer_type: header[9],
+                    data: epb.data[USBMON_HEADER_LEN..USBMON_HEADER_LEN + captured].to_vec(),
+                })
+            }
+            _ => None,
         })
         .collect()
 }
 
-fn parse_hid_reports(text: &str) -> Vec<Vec<u8>> {
-    let mut hid_reports = Vec::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if let Some(hex) = trimmed.strip_prefix("HID Data:") {
-            hid_reports.push(decode_hex_bytes(hex));
-        }
-    }
-    hid_reports
+/// Every interrupt-transfer payload (the 0x09 reports, both directions), in capture order.
+fn capture_reports(name: &str) -> Vec<Vec<u8>> {
+    load_capture(name)
+        .into_iter()
+        .filter(|f| f.transfer_type == USBMON_TRANSFER_INTERRUPT && !f.data.is_empty())
+        .map(|f| f.data)
+        .collect()
 }
 
 fn parse_connect_fixture() -> (Vec<u8>, Vec<Vec<u8>>) {
-    let text = include_str!("fixtures/beiying-connect.txt");
-    let mut device_descriptor = None;
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if device_descriptor.is_none()
-            && let Some(hex) = trimmed.strip_prefix("CONTROL response data:")
-        {
-            device_descriptor = Some(decode_hex_bytes(hex));
-            break;
-        }
-    }
-
-    (
-        device_descriptor.expect("Frame 1 CONTROL response data present"),
-        parse_hid_reports(text),
-    )
+    let device_descriptor = load_capture("beiying-connect")
+        .into_iter()
+        .find(|f| f.transfer_type == USBMON_TRANSFER_CONTROL && !f.data.is_empty())
+        .map(|f| {
+            assert_eq!(f.number, 1, "device descriptor reply is Frame 1");
+            f.data
+        })
+        .expect("device descriptor reply present");
+    (device_descriptor, capture_reports("beiying-connect"))
 }
 
-fn assert_fixture_valid(pcapng_name: &str, txt_str: &str, expected_count: usize) -> Vec<Vec<u8>> {
-    let pcapng = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures")
-        .join(pcapng_name);
-    let meta = std::fs::metadata(&pcapng)
-        .unwrap_or_else(|e| panic!("{pcapng_name} fixture must exist: {e}"));
-    assert!(meta.len() > 0, "{pcapng_name} must not be empty");
-
-    let reports = parse_hid_reports(txt_str);
+fn assert_fixture_valid(name: &str, expected_count: usize) -> Vec<Vec<u8>> {
+    let reports = capture_reports(name);
     assert_eq!(
         reports.len(),
         expected_count,
-        "expected {expected_count} captured reports in {pcapng_name}"
+        "expected {expected_count} captured reports in {name}.pcapng"
     );
     for (idx, report) in reports.iter().enumerate() {
         assert_eq!(
             report.len(),
             REPORT_LEN,
-            "{pcapng_name} report #{idx} must be 64 bytes"
+            "{name} report #{idx} must be 64 bytes"
         );
         assert!(
             verify_checksum(report),
-            "{pcapng_name} report #{idx} failed checksum"
+            "{name} report #{idx} failed checksum"
         );
     }
     reports
@@ -96,7 +104,7 @@ fn fixture_device_info() -> TransportDeviceInfo {
 }
 
 #[test]
-fn all_pcapng_fixtures_exist_and_all_txt_reports_have_valid_checksums() {
+fn every_captured_report_is_64_bytes_with_a_valid_checksum() {
     let (device_desc, hid_reports) = parse_connect_fixture();
     assert_eq!(device_desc.len(), 18, "USB device descriptor is 18 bytes");
     assert_eq!(u16::from_le_bytes([device_desc[8], device_desc[9]]), 0x38EE);
@@ -109,43 +117,15 @@ fn all_pcapng_fixtures_exist_and_all_txt_reports_have_valid_checksums() {
         0x0108
     );
 
-    let connect = assert_fixture_valid(
-        "beiying-connect.pcapng",
-        include_str!("fixtures/beiying-connect.txt"),
-        20,
-    );
+    let connect = assert_fixture_valid("beiying-connect", 20);
     assert_eq!(connect, hid_reports);
 
-    assert_fixture_valid(
-        "get-profile.pcapng",
-        include_str!("fixtures/get-profile.txt"),
-        4,
-    );
-    assert_fixture_valid(
-        "get-profile-p2.pcapng",
-        include_str!("fixtures/get-profile-p2.txt"),
-        4,
-    );
-    assert_fixture_valid(
-        "get-polling-rate.pcapng",
-        include_str!("fixtures/get-polling-rate.txt"),
-        6,
-    );
-    assert_fixture_valid(
-        "get-polling-rate-codes.pcapng",
-        include_str!("fixtures/get-polling-rate-codes.txt"),
-        28,
-    );
-    assert_fixture_valid(
-        "get-debounce.pcapng",
-        include_str!("fixtures/get-debounce.txt"),
-        4,
-    );
-    assert_fixture_valid(
-        "get-sleep-time.pcapng",
-        include_str!("fixtures/get-sleep-time.txt"),
-        4,
-    );
+    assert_fixture_valid("get-profile", 4);
+    assert_fixture_valid("get-profile-p2", 4);
+    assert_fixture_valid("get-polling-rate", 6);
+    assert_fixture_valid("get-polling-rate-codes", 28);
+    assert_fixture_valid("get-debounce", 4);
+    assert_fixture_valid("get-sleep-time", 4);
 }
 
 #[test]
@@ -199,16 +179,16 @@ fn firmware_version_parser_accepts_populated_length_byte() {
 
 #[test]
 fn replay_get_polling_rate_matches_captured_bytes_exactly() {
-    let reports = parse_hid_reports(include_str!("fixtures/get-polling-rate.txt"));
+    let reports = capture_reports("get-polling-rate");
     let req_uuid = &reports[0];
     let resp_uuid = reports[1].clone();
-    // Frames 15 / 17 in trimmed get-polling-rate.txt (demo.hubx.pro raw frames 3707 / 3709).
+    // Frames 15 / 17 in trimmed get-polling-rate.pcapng (demo.hubx.pro raw frames 3707 / 3709).
     let req_rate = &reports[4];
     let resp_rate = reports[5].clone();
 
     let io = ReplayIo::new(vec![resp_uuid, resp_rate]);
     let kb = BeiyingKeyboard::connect(fixture_device_info(), io)
-        .expect("connect handshake succeeds against get-polling-rate.txt");
+        .expect("connect handshake succeeds against get-polling-rate.pcapng");
 
     let hz = kb
         .get_polling_rate()
@@ -223,8 +203,8 @@ fn replay_get_polling_rate_matches_captured_bytes_exactly() {
 
 #[test]
 fn replay_get_polling_rate_supports_all_seven_captured_codes_and_rejects_invalid_inputs() {
-    let captured_reports = parse_hid_reports(include_str!("fixtures/get-polling-rate-codes.txt"));
-    // Ordered as merged from individual labelled captures in `tests/fixtures/get-polling-rate-codes.txt`:
+    let captured_reports = capture_reports("get-polling-rate-codes");
+    // Ordered as merged from individual labelled captures in `tests/fixtures/get-polling-rate-codes.pcapng`:
     // 125 Hz (0x03), 250 Hz (0x02), 500 Hz (0x01), 1000 Hz (0x00),
     // 2000 Hz (0x06), 4000 Hz (0x05), 8000 Hz (0x04).
     let expected_codes = [
@@ -273,7 +253,7 @@ fn replay_get_polling_rate_supports_all_seven_captured_codes_and_rejects_invalid
         assert_eq!(sent[1].as_slice(), rate_req.as_slice());
     }
 
-    let base_reports = parse_hid_reports(include_str!("fixtures/get-polling-rate.txt"));
+    let base_reports = capture_reports("get-polling-rate");
     for uncaptured in [0x07u8, 0xFFu8] {
         let mut bad_code: [u8; REPORT_LEN] =
             base_reports[5].clone().try_into().expect("64-byte reply");
@@ -300,15 +280,15 @@ fn replay_get_polling_rate_supports_all_seven_captured_codes_and_rejects_invalid
 
 #[test]
 fn replay_get_profile_matches_captured_bytes_for_profile_1_and_profile_2() {
-    let p1_reports = parse_hid_reports(include_str!("fixtures/get-profile.txt"));
-    let p2_reports = parse_hid_reports(include_str!("fixtures/get-profile-p2.txt"));
+    let p1_reports = capture_reports("get-profile");
+    let p2_reports = capture_reports("get-profile-p2");
 
-    // Profile 1 (`pkt[7] = 0x00` -> Profile(0), UI Profile 1) from fixtures/get-profile.txt.
-    // Note: get-profile.txt retained the heartbeat 0x82 0x01 query (`pkt[6] = 0x06`), whereas
-    // `BeiyingKeyboard::connect` sends `pkt[6] = 0x00` (matching get-profile-p2.txt Frame 5).
+    // Profile 1 (`pkt[7] = 0x00` -> Profile(0), UI Profile 1) from fixtures/get-profile.pcapng.
+    // Note: get-profile.pcapng retained the heartbeat 0x82 0x01 query (`pkt[6] = 0x06`), whereas
+    // `BeiyingKeyboard::connect` sends `pkt[6] = 0x00` (matching get-profile-p2.pcapng Frame 5).
     let io_p1 = ReplayIo::new(vec![p1_reports[1].clone(), p1_reports[3].clone()]);
     let kb_p1 = BeiyingKeyboard::connect(fixture_device_info(), io_p1)
-        .expect("connect handshake succeeds against get-profile.txt");
+        .expect("connect handshake succeeds against get-profile.pcapng");
     let profile_1 = kb_p1
         .get_profile()
         .expect("get_profile succeeds for captured Profile 1 reply");
@@ -320,10 +300,10 @@ fn replay_get_profile_matches_captured_bytes_for_profile_1_and_profile_2() {
     assert_eq!(&sent_p1[0][..6], &p1_reports[0][..6]);
     assert_eq!(sent_p1[1].as_slice(), p1_reports[2].as_slice());
 
-    // Profile 2 (`pkt[7] = 0x01` -> Profile(1), UI Profile 2) from fixtures/get-profile-p2.txt.
+    // Profile 2 (`pkt[7] = 0x01` -> Profile(1), UI Profile 2) from fixtures/get-profile-p2.pcapng.
     let io_p2 = ReplayIo::new(vec![p2_reports[1].clone(), p2_reports[3].clone()]);
     let kb_p2 = BeiyingKeyboard::connect(fixture_device_info(), io_p2)
-        .expect("connect handshake succeeds against get-profile-p2.txt");
+        .expect("connect handshake succeeds against get-profile-p2.pcapng");
     let profile_2 = kb_p2
         .get_profile()
         .expect("get_profile succeeds for captured Profile 2 reply");
@@ -367,15 +347,15 @@ fn replay_get_profile_matches_captured_bytes_for_profile_1_and_profile_2() {
 fn unverified_queries_and_all_writes_return_not_supported_without_io() {
     let (_device_desc, hid_reports) = parse_connect_fixture();
 
-    let debounce_reports = parse_hid_reports(include_str!("fixtures/get-debounce.txt"));
+    let debounce_reports = capture_reports("get-debounce");
     let debounce_reply = &debounce_reports[3];
     assert_eq!(&debounce_reply[..3], &[0x09, 0x84, 0x1e]);
     assert_eq!(
         debounce_reply[6], 0,
-        "get-debounce.txt returned zero payload bytes (unproven)"
+        "get-debounce.pcapng returned zero payload bytes (unproven)"
     );
 
-    let sleep_reports = parse_hid_reports(include_str!("fixtures/get-sleep-time.txt"));
+    let sleep_reports = capture_reports("get-sleep-time");
     let sleep_reply = &sleep_reports[3];
     assert_eq!(&sleep_reply[..3], &[0x09, 0x84, 0x13]);
     assert_eq!(sleep_reply[6], 2);

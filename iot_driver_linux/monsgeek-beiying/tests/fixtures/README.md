@@ -1,6 +1,16 @@
 # Beiying Phase 1 USB Capture Fixtures
 
-## `beiying-connect.pcapng` / `beiying-connect.txt`
+The `.pcapng` files are the fixtures: `tests/replay.rs` reads them directly
+(Linux usbmon, `LINKTYPE_USB_LINUX_MMAPPED`), and "Frame N" everywhere in the
+crate is the Wireshark frame number in these files.
+
+`tshark-dumps.tar.xz` keeps the full `tshark -V -x` renderings that were first
+submitted alongside them. They are derived data; this reproduces each one byte
+for byte:
+
+    TZ=America/Sao_Paulo tshark -V -x -r beiying-connect.pcapng
+
+## `beiying-connect.pcapng`
 
 Captured via Linux `usbmon1` (device `38ee:0016`, USB device address `5`, bus 1)
 while connecting the vendor WebHID configurator (`demo.hubx.pro` in Chromium).
@@ -32,7 +42,7 @@ vendor WebHID configurator (`demo.hubx.pro` in Chromium) on the Basic Functions
 controls. Each fixture retains the USB Device/Configuration descriptors (raw Frames `1..=6`),
 an `0x82 0x01` UUID handshake, and the single target command exchange.
 
-- `get-polling-rate.pcapng` / `get-polling-rate.txt`
+- `get-polling-rate.pcapng`
   - **Origin:** Trimmed from `/tmp/hubx-base-raw.pcapng` /
     `/tmp/hubx-final/hubx-base.txt` (raw Frames `1..=6`, `1157..=1160`,
     `1587..=1592`, and `3707..=3710`, matching `/tmp/hubx-final/hubx-base.pcapng`
@@ -43,7 +53,7 @@ an `0x82 0x01` UUID handshake, and the single target command exchange.
   - **Proven:** Matches `demo.hubx.pro` querying Basic Functions (`"Funções básicas"`) while
     displaying `4000 Hz`.
 
-- `get-polling-rate-codes.pcapng` / `get-polling-rate-codes.txt` *(all 7 individually verified `0x84 0x17` cycles)*
+- `get-polling-rate-codes.pcapng` *(all 7 individually verified `0x84 0x17` cycles)*
   - **Origin:** Trimmed with `tshark` and concatenated in ascending Hz order via `mergecap -a`
     (`11K` `.pcapng`, `301K` `.txt`, 84 frames total, 28 `HID Data:` reports, zero `0x04 0x17` write
     packets) using the **post-reconnect read-only** `0x84 0x17` exchanges from the seven
@@ -65,7 +75,7 @@ an `0x82 0x01` UUID handshake, and the single target command exchange.
     are now mapped in `parse_polling_rate_reply`; any other code returns
     `KeyboardError::UnexpectedResponse`.
 
-- `get-profile.pcapng` / `get-profile.txt` *(Profile 1 / `Profile(0)` -> `pkt[7] = 0x00`)*
+- `get-profile.pcapng` *(Profile 1 / `Profile(0)` -> `pkt[7] = 0x00`)*
   - **Origin:** Trimmed from `/tmp/hubx-base-raw.pcapng` /
     `/tmp/hubx-final/hubx-base.txt` (raw Frames `1..=6`, `1587..=1592`, and
     `2063..=2066`, matching `/tmp/hubx-final/hubx-base.pcapng` Frames `173..=176`
@@ -79,7 +89,7 @@ an `0x82 0x01` UUID handshake, and the single target command exchange.
     `1045`/`1047`, `8000Hz` `633`/`635`). Like `0x82 0x02` (`FirmwareVersion`), `v108` leaves
     `pkt[6] = 0x00` while storing the 0-based active profile index in `pkt[7]`.
 
-- `get-profile-p2.pcapng` / `get-profile-p2.txt` *(Profile 2 / `Profile(1)` -> `pkt[7] = 0x01`)*
+- `get-profile-p2.pcapng` *(Profile 2 / `Profile(1)` -> `pkt[7] = 0x01`)*
   - **Origin:** Trimmed (`1.8K` `.pcapng`, `43K` `.txt`, 12 frames total, 4 `HID Data:` reports,
     zero `0x10 0x00` write frames) from `/tmp/hubx-final/hubx-trocaperfil.pcapng` (`dev=36`,
     frames `1,2,5,6,17..20,99..102`, corresponding to `/tmp/hubx-trocaperfil-raw.pcapng` /
@@ -93,7 +103,7 @@ an `0x82 0x01` UUID handshake, and the single target command exchange.
     (`0x01, 0x00, 0x01, 0x02`). `BeiyingKeyboard::get_profile` (`parse_profile_reply`) is now
     implemented and covered by replay tests for both fixtures.
 
-- `get-sleep-time.pcapng` / `get-sleep-time.txt` *(opaque wire bytes; unsupported on the tested wired TAC75 HE)*
+- `get-sleep-time.pcapng` *(opaque wire bytes; unsupported on the tested wired TAC75 HE)*
   - **Origin:** Trimmed from `/tmp/hubx-base-raw.pcapng` /
     `/tmp/hubx-final/hubx-base.txt` (raw Frames `1..=6`, `1587..=1592`, and
     `3687..=3690`, matching `/tmp/hubx-final/hubx-base.pcapng` Frames `565..=568`
@@ -108,7 +118,7 @@ an `0x82 0x01` UUID handshake, and the single target command exchange.
     HID key reports and heartbeat frames, with zero `0x84 0x13` or `0x04 0x13` traffic.
     `get_sleep_time` remains `KeyboardError::NotSupported` for this device.
 
-- `get-debounce.pcapng` / `get-debounce.txt` *(zero-length reply; unsupported on the tested TAC75 HE)*
+- `get-debounce.pcapng` *(zero-length reply; unsupported on the tested TAC75 HE)*
   - **Origin:** Trimmed from `/tmp/hubx-base-raw.pcapng` /
     `/tmp/hubx-final/hubx-base.txt` (raw Frames `1..=6`, `1587..=1592`, and
     `3703..=3706`, matching `/tmp/hubx-final/hubx-base.pcapng` Frames `581..=584`

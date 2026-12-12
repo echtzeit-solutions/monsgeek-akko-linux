@@ -21,19 +21,19 @@ use monsgeek_transport::{TransportDeviceInfo, TransportError};
 /// Sources:
 /// - `../monsgeek-transport/tests/fixtures/beiying_tac75_if2.hex` (`85 09`, Report ID 0x09,
 ///   `75 08 95 3F`, 63-byte Input `81 02` and Output `91 02`).
-/// - `tests/fixtures/beiying-connect.txt` Frame 5 (IF2 wDescriptorLength = 61, endpoints
+/// - `tests/fixtures/beiying-connect.pcapng` Frame 5 (IF2 wDescriptorLength = 61, endpoints
 ///   `0x83` IN / `0x02` OUT, `wMaxPacketSize = 64`) and Frames 7–47 (`HID Data: 09...`).
 pub const REPORT_ID: u8 = 0x09;
 
 /// Total HID interrupt report size on the wire, including [`REPORT_ID`].
 ///
-/// Source: `tests/fixtures/beiying-connect.txt` Frames 7–47 (`URB length [bytes]: 64`,
+/// Source: `tests/fixtures/beiying-connect.pcapng` Frames 7–47 (`URB length [bytes]: 64`,
 /// 1-byte Report ID + 63-byte report body).
 pub const REPORT_LEN: usize = 64;
 
 /// Fixed packet header length before payload bytes (`pkt[0..7]`).
 ///
-/// Layout observed across `tests/fixtures/beiying-connect.txt` Frames 7–47:
+/// Layout observed across `tests/fixtures/beiying-connect.pcapng` Frames 7–47:
 /// - `pkt[0]`: `REPORT_ID` (`0x09`)
 /// - `pkt[1]`: command byte (e.g. `0x82`)
 /// - `pkt[2]`: subcommand / parameter byte
@@ -45,47 +45,47 @@ pub const HEADER_LEN: usize = 7;
 
 /// Trailer checksum index (`pkt[63]`).
 ///
-/// Source: `tests/fixtures/beiying-connect.txt` Frames 7–47 (e.g. Frame 7 ends in `0x72`,
+/// Source: `tests/fixtures/beiying-connect.pcapng` Frames 7–47 (e.g. Frame 7 ends in `0x72`,
 /// Frame 9 ends in `0x02`, Frame 11 ends in `0x71`, Frame 13 ends in `0x68`).
 pub const CHECKSUM_INDEX: usize = REPORT_LEN - 1;
 
 /// Maximum payload bytes per single 64-byte packet (`pkt[7..63]`).
 ///
 /// Source: derived from `CHECKSUM_INDEX - HEADER_LEN` (`63 - 7 = 56`) in
-/// `tests/fixtures/beiying-connect.txt` Frames 7–47.
+/// `tests/fixtures/beiying-connect.pcapng` Frames 7–47.
 pub const MAX_PAYLOAD_LEN: usize = CHECKSUM_INDEX - HEADER_LEN;
 
 /// Length in bytes of the device UUID returned by `0x82 0x01`.
 ///
-/// Source: `tests/fixtures/beiying-connect.txt` Frame 9 (`pkt[6] = 0x06`,
+/// Source: `tests/fixtures/beiying-connect.pcapng` Frame 9 (`pkt[6] = 0x06`,
 /// `pkt[7..13] = 11 00 00 00 00 59`).
 pub const UUID_LEN: usize = 6;
 
 /// Device info / capability query command.
 ///
-/// Source: `tests/fixtures/beiying-connect.txt` Frames 7–37 (`09 82 ...`).
+/// Source: `tests/fixtures/beiying-connect.pcapng` Frames 7–37 (`09 82 ...`).
 pub const CMD_DEVICE_QUERY: u8 = 0x82;
 
 /// Subcommand of [`CMD_DEVICE_QUERY`] that returns the 6-byte device UUID.
 ///
-/// Source: `tests/fixtures/beiying-connect.txt` Frames 7 (`09 82 01 ... 72`)
+/// Source: `tests/fixtures/beiying-connect.pcapng` Frames 7 (`09 82 01 ... 72`)
 /// and Frame 9 (`09 82 01 00 01 00 06 11 00 00 00 00 59 ... 02`).
 pub const SUBCMD_UUID: u8 = 0x01;
 
 /// Subcommand of [`CMD_DEVICE_QUERY`] that returns the 2-byte firmware version.
 ///
 /// Sources:
-/// - `tests/fixtures/beiying-connect.txt` Frame 11 (`09 82 02 00 01 00 ... 71`)
+/// - `tests/fixtures/beiying-connect.pcapng` Frame 11 (`09 82 02 00 01 00 ... 71`)
 ///   and Frame 13 (`09 82 02 00 01 00 00 08 01 ... 68`, little-endian `0x0108`).
-/// - Cross-checked with `tests/fixtures/beiying-connect.txt` Frame 1 USB Device
+/// - Cross-checked with `tests/fixtures/beiying-connect.pcapng` Frame 1 USB Device
 ///   Descriptor (`bcdDevice = 08 01` -> `0x0108`).
 pub const SUBCMD_FIRMWARE_VERSION: u8 = 0x02;
 
 /// System parameter read command (`0x84`).
 ///
 /// Sources:
-/// - `tests/fixtures/beiying-connect.txt` Frames 39 & 41 (`0x84 0x11` OS mode).
-/// - `tests/fixtures/get-polling-rate.txt` Frames 15 & 17 (`0x84 0x17`, trimmed from
+/// - `tests/fixtures/beiying-connect.pcapng` Frames 39 & 41 (`0x84 0x11` OS mode).
+/// - `tests/fixtures/get-polling-rate.pcapng` Frames 15 & 17 (`0x84 0x17`, trimmed from
 ///   `demo.hubx.pro` capture `/tmp/hubx-base-raw.pcapng` Frames 3707 & 3709,
 ///   `/tmp/hubx-base.pcapng` Frames 287 & 288).
 pub const CMD_SYSTEM_PARAM_QUERY: u8 = 0x84;
@@ -93,18 +93,18 @@ pub const CMD_SYSTEM_PARAM_QUERY: u8 = 0x84;
 /// Parameter of [`CMD_SYSTEM_PARAM_QUERY`] that returns the 1-byte USB polling
 /// rate code (`0x17` = 23).
 ///
-/// Source: `tests/fixtures/get-polling-rate.txt` Frame 15 (`09 84 17 00 01 00 ... 5a`)
+/// Source: `tests/fixtures/get-polling-rate.pcapng` Frame 15 (`09 84 17 00 01 00 ... 5a`)
 /// and Frame 17 (`09 84 17 00 01 00 01 05 ... 54`: `pkt[6] = 0x01`, `pkt[7] = 0x05`).
 pub const PARAM_POLLING_RATE: u8 = 0x17;
 
 /// Active profile query command (`0x90`).
 ///
 /// Sources:
-/// - `tests/fixtures/get-profile.txt` Frames 11 & 13 (`09 90 00 00 01 00 00 ... 65`,
+/// - `tests/fixtures/get-profile.pcapng` Frames 11 & 13 (`09 90 00 00 01 00 00 ... 65`,
 ///   trimmed from `/tmp/hubx-base-raw.pcapng` / `/tmp/hubx-final/hubx-base.txt`
 ///   Frames 2063 & 2065, Profile 1 / `Profile(0)` -> `pkt[7] = 0x00`; identical
 ///   reply across all 7 `hubx-poling*hz` captures on Profile 1).
-/// - `tests/fixtures/get-profile-p2.txt` Frames 9 & 11 (`09 90 00 00 01 00 00 01 ... 64`,
+/// - `tests/fixtures/get-profile-p2.pcapng` Frames 9 & 11 (`09 90 00 00 01 00 00 01 ... 64`,
 ///   trimmed from `/tmp/hubx-trocaperfil-raw.pcapng` / `/tmp/hubx-final/hubx-trocaperfil.txt`
 ///   Frames 1051 & 1053 after Profile 1 -> Profile 2 switch write `0x10 0x00`
 ///   Frames 1047 & 1049; filtered `/tmp/hubx-final/hubx-trocaperfil.pcapng` Frames 99 & 101).
@@ -121,51 +121,51 @@ pub const SUBCMD_ACTIVE_PROFILE: u8 = 0x00;
 
 /// Captured [`PARAM_POLLING_RATE`] (`0x84 0x17`) wire code for `1000 Hz`.
 ///
-/// Sources: `tests/fixtures/get-polling-rate-codes.txt` Frame 47 (`pkt[6] = 0x01`,
+/// Sources: `tests/fixtures/get-polling-rate-codes.pcapng` Frame 47 (`pkt[6] = 0x01`,
 /// `pkt[7] = 0x00`, checksum `0x59`); trimmed from `/tmp/hubx-final/hubx-poling1000hz.pcapng`
 /// post-reconnect `dev=33` (`/tmp/hubx-final/hubx-poling1000hz.txt` Frames 1685 & 1687).
 pub const POLLING_RATE_CODE_1000HZ: u8 = 0x00;
 
 /// Captured [`PARAM_POLLING_RATE`] (`0x84 0x17`) wire code for `500 Hz`.
 ///
-/// Sources: `tests/fixtures/get-polling-rate-codes.txt` Frame 35 (`pkt[6] = 0x01`,
+/// Sources: `tests/fixtures/get-polling-rate-codes.pcapng` Frame 35 (`pkt[6] = 0x01`,
 /// `pkt[7] = 0x01`, checksum `0x58`); trimmed from `/tmp/hubx-final/hubx-poling500hz.pcapng`
 /// post-reconnect `dev=32` (`/tmp/hubx-final/hubx-poling500hz.txt` Frames 1511 & 1513).
 pub const POLLING_RATE_CODE_500HZ: u8 = 0x01;
 
 /// Captured [`PARAM_POLLING_RATE`] (`0x84 0x17`) wire code for `250 Hz`.
 ///
-/// Sources: `tests/fixtures/get-polling-rate-codes.txt` Frame 23 (`pkt[6] = 0x01`,
+/// Sources: `tests/fixtures/get-polling-rate-codes.pcapng` Frame 23 (`pkt[6] = 0x01`,
 /// `pkt[7] = 0x02`, checksum `0x57`); trimmed from `/tmp/hubx-final/hubx-poling250hz.pcapng`
 /// post-reconnect `dev=31` (`/tmp/hubx-final/hubx-poling250hz.txt` Frames 1387 & 1389).
 pub const POLLING_RATE_CODE_250HZ: u8 = 0x02;
 
 /// Captured [`PARAM_POLLING_RATE`] (`0x84 0x17`) wire code for `125 Hz`.
 ///
-/// Sources: `tests/fixtures/get-polling-rate-codes.txt` Frame 11 (`pkt[6] = 0x01`,
+/// Sources: `tests/fixtures/get-polling-rate-codes.pcapng` Frame 11 (`pkt[6] = 0x01`,
 /// `pkt[7] = 0x03`, checksum `0x56`); trimmed from `/tmp/hubx-final/hubx-poling125hz.pcapng`
 /// post-reconnect `dev=30` (`/tmp/hubx-final/hubx-poling125hz.txt` Frames 1757 & 1759).
 pub const POLLING_RATE_CODE_125HZ: u8 = 0x03;
 
 /// Captured [`PARAM_POLLING_RATE`] (`0x84 0x17`) wire code for `8000 Hz`.
 ///
-/// Sources: `tests/fixtures/get-polling-rate-codes.txt` Frame 83 (`pkt[6] = 0x01`,
+/// Sources: `tests/fixtures/get-polling-rate-codes.pcapng` Frame 83 (`pkt[6] = 0x01`,
 /// `pkt[7] = 0x04`, checksum `0x55`); trimmed from `/tmp/hubx-final/hubx-poling8000hz.pcapng`
 /// post-reconnect `dev=36` (`/tmp/hubx-final/hubx-poling8000hz.txt` Frames 1301 & 1303).
 pub const POLLING_RATE_CODE_8000HZ: u8 = 0x04;
 
 /// Captured [`PARAM_POLLING_RATE`] (`0x84 0x17`) wire code for `4000 Hz`.
 ///
-/// Sources: `tests/fixtures/get-polling-rate.txt` Frame 17 (`hubx-base.txt` `dev=7`
+/// Sources: `tests/fixtures/get-polling-rate.pcapng` Frame 17 (`hubx-base.txt` `dev=7`
 /// Frames 3707 & 3709 + Basic Functions (`"Funções básicas"`) screen showing `4000 Hz`) and
-/// `tests/fixtures/get-polling-rate-codes.txt` Frame 71 (`pkt[6] = 0x01`, `pkt[7] = 0x05`,
+/// `tests/fixtures/get-polling-rate-codes.pcapng` Frame 71 (`pkt[6] = 0x01`, `pkt[7] = 0x05`,
 /// checksum `0x54`; trimmed from `/tmp/hubx-final/hubx-poling4000hz.pcapng` post-reconnect
 /// `dev=35`, `/tmp/hubx-final/hubx-poling4000hz.txt` Frames 1785 & 1787).
 pub const POLLING_RATE_CODE_4000HZ: u8 = 0x05;
 
 /// Captured [`PARAM_POLLING_RATE`] (`0x84 0x17`) wire code for `2000 Hz`.
 ///
-/// Sources: `tests/fixtures/get-polling-rate-codes.txt` Frame 59 (`pkt[6] = 0x01`,
+/// Sources: `tests/fixtures/get-polling-rate-codes.pcapng` Frame 59 (`pkt[6] = 0x01`,
 /// `pkt[7] = 0x06`, checksum `0x53`); trimmed from `/tmp/hubx-final/hubx-poling2000hz.pcapng`
 /// post-reconnect `dev=34` (`/tmp/hubx-final/hubx-poling2000hz.txt` Frames 1729 & 1731).
 pub const POLLING_RATE_CODE_2000HZ: u8 = 0x06;
@@ -177,7 +177,7 @@ const MAX_DRAIN_REPORTS: usize = 32;
 
 /// Compute the 1-byte Beiying trailer checksum `!(sum(report[0..63]) as u8)`.
 ///
-/// Verified against every frame in `tests/fixtures/beiying-connect.txt` Frames 7–47
+/// Verified against every frame in `tests/fixtures/beiying-connect.pcapng` Frames 7–47
 /// (e.g. Frame 7: `!(0x09 + 0x82 + 0x01 + 0x01) = !0x8D = 0x72`).
 #[inline]
 pub fn checksum(report: &[u8; REPORT_LEN]) -> u8 {
@@ -207,7 +207,7 @@ pub fn verify_checksum(report: &[u8]) -> bool {
 
 /// Build a checksummed 64-byte Report ID `0x09` packet.
 ///
-/// Packet layout matches `tests/fixtures/beiying-connect.txt` Frames 7–47.
+/// Packet layout matches `tests/fixtures/beiying-connect.pcapng` Frames 7–47.
 /// Payloads exceeding [`MAX_PAYLOAD_LEN`] are rejected with [`KeyboardError::InvalidParameter`].
 pub fn build_report(
     cmd: u8,
@@ -238,13 +238,13 @@ pub fn build_report(
 
 /// Build a single-packet zero-payload query (`total_pkts = 1`, `pkt_index = 0`).
 ///
-/// Exact match with `tests/fixtures/beiying-connect.txt` Frame 7 (`0x82 0x01`)
+/// Exact match with `tests/fixtures/beiying-connect.pcapng` Frame 7 (`0x82 0x01`)
 /// and Frame 11 (`0x82 0x02`).
 pub fn build_query_report(cmd: u8, subcmd: u8) -> [u8; REPORT_LEN] {
     build_report(cmd, subcmd, 0, 1, 0, &[]).expect("empty payload fits in single report")
 }
 
-/// Parse the 6-byte hardware UUID from a `0x82 0x01` reply (`tests/fixtures/beiying-connect.txt`, Frame 9).
+/// Parse the 6-byte hardware UUID from a `0x82 0x01` reply (`tests/fixtures/beiying-connect.pcapng`, Frame 9).
 pub fn parse_uuid_reply(report: &[u8]) -> Result<[u8; UUID_LEN], KeyboardError> {
     validate_reply_header(report, CMD_DEVICE_QUERY, SUBCMD_UUID)?;
     let declared_len = report[6] as usize;
@@ -264,7 +264,7 @@ pub fn parse_uuid_reply(report: &[u8]) -> Result<[u8; UUID_LEN], KeyboardError> 
 }
 
 /// Parse the 2-byte little-endian firmware version from a `0x82 0x02` reply
-/// (`tests/fixtures/beiying-connect.txt`, Frame 13).
+/// (`tests/fixtures/beiying-connect.pcapng`, Frame 13).
 ///
 /// Accepts `pkt[6] == 0` (observed in Frame 13: `09 82 02 00 01 00 00 08 01 ... 68`)
 /// as well as `pkt[6] >= 2` (observed when the firmware populates the length byte),
@@ -287,8 +287,8 @@ pub fn parse_firmware_version_reply(report: &[u8]) -> Result<FirmwareVersion, Ke
 }
 
 /// Parse the USB polling rate (Hz) from a `0x84 0x17` reply
-/// (`tests/fixtures/get-polling-rate.txt` Frame 17 and
-/// `tests/fixtures/get-polling-rate-codes.txt` Frames 11, 23, 35, 47, 59, 71, 83).
+/// (`tests/fixtures/get-polling-rate.pcapng` Frame 17 and
+/// `tests/fixtures/get-polling-rate-codes.pcapng` Frames 11, 23, 35, 47, 59, 71, 83).
 pub fn parse_polling_rate_reply(report: &[u8]) -> Result<u16, KeyboardError> {
     validate_reply_header(report, CMD_SYSTEM_PARAM_QUERY, PARAM_POLLING_RATE)?;
     let declared_len = report[6] as usize;
@@ -312,8 +312,8 @@ pub fn parse_polling_rate_reply(report: &[u8]) -> Result<u16, KeyboardError> {
 }
 
 /// Parse the 0-based active [`Profile`] from a `0x90 0x00` reply
-/// (`tests/fixtures/get-profile.txt` Frame 13 and
-/// `tests/fixtures/get-profile-p2.txt` Frame 11).
+/// (`tests/fixtures/get-profile.pcapng` Frame 13 and
+/// `tests/fixtures/get-profile-p2.pcapng` Frame 11).
 ///
 /// Accepts `pkt[6] == 0` (observed on firmware `v108` across Profile 1 `0x00`,
 /// Profile 2 `0x01`, and Profile 3 `0x02`) as well as populated `pkt[6] == 1`,

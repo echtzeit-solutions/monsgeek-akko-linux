@@ -9,3 +9,6 @@ description = "Shenzhen Beiying / BYTech (Report ID 0x09) keyboard backend"
 hidapi = "2.6"
 monsgeek-keyboard = { path = "../monsgeek-keyboard" }
 monsgeek-transport = { path = "../monsgeek-transport" }
+
+[dev-dependencies]
+pcap-parser = "0.16"

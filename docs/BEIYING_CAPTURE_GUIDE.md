@@ -7,13 +7,11 @@ transcript on the real keyboard.
 
 ## Deliverables
 
-The maintainer requires three distinct pieces of evidence:
+The maintainer requires two distinct pieces of evidence:
 
 1. **Original USB capture** (`.pcapng`) of the vendor tool performing the
    handshake and each read query.
-2. **Text rendering** (`.txt`) of the relevant frames with request and reply
-   bytes visible. Preserve the original `.pcapng` alongside it.
-3. **Hardware transcript** showing the output of the `iot_driver` commands
+2. **Hardware transcript** showing the output of the `iot_driver` commands
    enabled by the phase.
 
 UI screenshots alone do not replace the USB capture or the hardware transcript.
@@ -29,12 +27,12 @@ USB VID/PID can be shared across different protocols.
 
 | Suggested file | Action in vendor tool | Expected evidence |
 | --- | --- | --- |
-| `connect.pcapng` / `.txt` | Open/connect to the keyboard | Full handshake |
-| `get-version.pcapng` / `.txt` | Query firmware version | Request and reply |
-| `get-profile.pcapng` / `.txt` | Query active profile | Request and reply |
-| `get-polling-rate.pcapng` / `.txt` | Query polling rate | Request and reply |
-| `get-debounce.pcapng` / `.txt` | Tested TAC75 HE v108 has no traditional debounce | Keep as `NotSupported`; do not map deadzone |
-| `get-sleep-time.pcapng` / `.txt` | Tested wired TAC75 HE has no `SleepTimeSettings` | Keep as `NotSupported`; `0x00b4` remains opaque |
+| `connect.pcapng` | Open/connect to the keyboard | Full handshake |
+| `get-version.pcapng` | Query firmware version | Request and reply |
+| `get-profile.pcapng` | Query active profile | Request and reply |
+| `get-polling-rate.pcapng` | Query polling rate | Request and reply |
+| `get-debounce.pcapng` | Tested TAC75 HE v108 has no traditional debounce | Keep as `NotSupported`; do not map deadzone |
+| `get-sleep-time.pcapng` | Tested wired TAC75 HE has no `SleepTimeSettings` | Keep as `NotSupported`; `0x00b4` remains opaque |
 
 Run each available query once and stop capturing immediately afterward to keep
 unrelated USB traffic minimal. Record the tool name and version, device model
@@ -72,14 +70,11 @@ Wireshark and save a **pcapng** copy (`File > Save As`, format
 `Wireshark/... - pcapng`), while preserving the original `.pcap` if USBPcap
 produced that format.
 
-To generate a detailed text rendering in PowerShell with TShark installed:
+The replay tests currently read Linux usbmon captures only
+(`LINKTYPE_USB_LINUX_MMAPPED`); a USBPcap capture from Windows needs a small
+reader addition in `tests/replay.rs` before it can serve as a fixture.
 
-```powershell
-& 'C:\Program Files\Wireshark\tshark.exe' -r 'C:\beiying-captures\connect.pcapng' -V -x | Out-File -Encoding utf8 'C:\beiying-captures\connect.txt'
-```
-
-Repeat for each capture name. `-V -x` includes protocol dissection and raw hex
-bytes. The capture may contain traffic from other devices on the same bus; in
+The capture may contain traffic from other devices on the same bus; in
 the trimmed evidence copy, retain only the keyboard frames and complete
 transaction exchange without altering or discarding the original capture.
 
@@ -102,16 +97,10 @@ separate capture per operation (press `Ctrl+C` to stop):
 sudo tshark -i usbmonN -w /tmp/connect.pcapng
 ```
 
-Perform only the single operation in the tool, press `Ctrl+C`, and generate the
-verbose text rendering:
-
-```bash
-tshark -r /tmp/connect.pcapng -V -x > /tmp/connect.txt
-```
-
-Inspect submission and completion URBs in Wireshark, preserve the `.pcapng`
-alongside the `.txt`, and never check in unfiltered bus captures containing
-other USB devices.
+Perform only the single operation in the tool and press `Ctrl+C`. Inspect
+submission and completion URBs in Wireshark (`tshark -r /tmp/connect.pcapng -V -x`
+prints them), and never check in unfiltered bus captures containing other USB
+devices.
 
 ## Repository Layout
 
@@ -121,7 +110,8 @@ Check trimmed, single-operation fixtures into:
 iot_driver_linux/monsgeek-beiying/tests/fixtures/
 ```
 
-Include both `.pcapng` and `.txt` for each captured operation. Keep large raw
+Check in the `.pcapng` for each captured operation; the replay tests read it
+directly, so no text rendering is needed. Keep large raw
 captures outside the repository and document where they were stored and how the
 fixtures were trimmed. Each fixture must retain the necessary connect
 handshake and complete request/reply exchange with frame numbers, direction,
