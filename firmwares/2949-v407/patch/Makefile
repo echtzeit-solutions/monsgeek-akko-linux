@@ -68,7 +68,7 @@ generate: symbols
 	python3 $(GENERATE) $(SYMBOLS) -o . --header-name fw_v407.h
 
 # ── SRAM shellcode (for userpic overflow PoC) ────────────────────────────
-shellcode: shellcode_led.bin
+shellcode: shellcode_led.bin shellcode_dump.bin
 
 shellcode_led.o: shellcode_led.c fw_v407_macro.h
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -77,6 +77,16 @@ shellcode_led.elf: shellcode_led.o shellcode.ld
 	$(LD) -T shellcode.ld $< -o $@
 
 shellcode_led.bin: shellcode_led.elf
+	$(OBJCOPY) -O binary $< $@
+
+# Firmware-backup peek server (poc_userpic_overflow.py --dump)
+shellcode_dump.o: shellcode_dump.c fw_v407_macro.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+shellcode_dump.elf: shellcode_dump.o shellcode.ld
+	$(LD) -T shellcode.ld $< -o $@
+
+shellcode_dump.bin: shellcode_dump.elf
 	$(OBJCOPY) -O binary $< $@
 	@echo "Shellcode: $$(wc -c < $@) bytes"
 

@@ -146,6 +146,28 @@ sudo pacman -S arm-none-eabi-gcc      # Arch
 # No pip packages needed
 ```
 
+### Back up first (recommended)
+
+Flashing rewrites the application and goes through the bootloader, which erases
+140 KB before USB comes up — the point of no return. Make a restorable backup of
+your current flash first. On stock firmware, with no SWD probe:
+
+```bash
+cd firmwares/2949-v407/
+
+# Build the backup shellcode (one-time)
+(cd patch && make shellcode_dump.bin)
+
+# Read all 256 KB of flash out to a file (device is only READ, never written).
+# Verifies the dump against firmware_reconstructed.bin and refuses a bad one.
+sudo python3 poc_userpic_overflow.py --dump my-keyboard-backup.bin
+```
+
+This uses the `flash_save_userpic` overflow to run a resident peek server; it is
+safe (read-only) and leaves the keyboard running. If verification fails, do a
+full SWD read instead (`docs/HARDWARE.md`, AT32F405 5-pin header) before
+flashing. Keep the `.bin` off the device — it is your recovery image.
+
 ### Keyboard patch
 
 ```bash
