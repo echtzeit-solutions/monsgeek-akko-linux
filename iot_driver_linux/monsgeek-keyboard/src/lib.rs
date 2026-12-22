@@ -1541,18 +1541,12 @@ impl RyKeyboard {
                 INPUT_REPORT_SIZE,
             )?;
 
-            // Skip command echo if present (some transports may add it)
-            let start = if !resp.is_empty() && resp[0] == cmd::GET_MACRO {
-                1
-            } else {
-                0
-            };
-            if resp.len() > start {
-                all_data.extend_from_slice(&resp[start..]);
-            }
+            // Paged responses carry no command echo (see `query_page`), so a leading
+            // 0x8B is macro data: a repeat count of 139, for example.
+            all_data.extend_from_slice(&resp);
 
             // Check for 4 consecutive zeros (end marker)
-            if resp[start..].windows(4).any(|w| w == [0, 0, 0, 0]) {
+            if resp.windows(4).any(|w| w == [0, 0, 0, 0]) {
                 break;
             }
         }
