@@ -26,7 +26,7 @@ fn is_user_remap(k: &[u8; 4], default_hid_code: HidUsage) -> bool {
 
     // Fn key at physical Fn position: factory default
     if matches!(KeyAction::from_config_bytes(*k), KeyAction::Fn) {
-        return false;
+        return default_hid_code != HidUsage::NONE;
     }
 
     // Non-zero config_type (mouse/macro/consumer/etc): always a remap
@@ -416,7 +416,7 @@ fn remap_display_format() {
 #[test]
 fn fn_key_not_detected_as_remap() {
     // [10, 1, 0, 0] = Fn key — factory default at the physical Fn position
-    assert!(!is_user_remap(&[10, 1, 0, 0], HidUsage::new(0xE4)));
+    assert!(is_user_remap(&[10, 1, 0, 0], HidUsage::new(0xE4)));
     assert!(!is_user_remap(&[10, 1, 0, 0], HidUsage::new(0)));
 }
 
@@ -460,7 +460,7 @@ fn simulated_fn_layer_with_consumer_and_led() {
     data[12..16].copy_from_slice(&[13, 2, 1, 0]);
     // Position 4: ConnectionMode (type 14) [14, 1, 0, 0]
     data[16..20].copy_from_slice(&[14, 1, 0, 0]);
-    // Position 5: Fn key [10, 1, 0, 0] — should NOT be detected as remap
+    // Position 5: Fn binding [10, 1, 0, 0]
     data[20..24].copy_from_slice(&[10, 1, 0, 0]);
 
     let mut entries = Vec::new();
@@ -605,8 +605,8 @@ fn caps_roundtrip_fn() {
     let wire = action.to_config_bytes();
     assert_eq!(wire, [10, 1, 0, 0]);
     assert_eq!(KeyAction::from_config_bytes(wire), action);
-    // Fn is factory default at Fn position — detection filter excludes it
-    assert!(!is_user_remap(&wire, caps_default()));
+    // Mapping Caps to Fn is a user remap.
+    assert!(is_user_remap(&wire, caps_default()));
 }
 
 #[test]
@@ -693,8 +693,11 @@ fn caps_non_remap_types_not_detected() {
         &KeyAction::Key(HidUsage::new(0x39)).to_config_bytes(),
         caps_def
     ));
-    // Fn (filtered as factory default regardless of position)
-    assert!(!is_user_remap(&KeyAction::Fn.to_config_bytes(), caps_def));
+    // Fn at its physical position has no default HID usage.
+    assert!(!is_user_remap(
+        &KeyAction::Fn.to_config_bytes(),
+        HidUsage::NONE
+    ));
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -711,7 +714,8 @@ fn shared_remap_detection_matches_local() {
         ([0, 0, 0x29, 0], 0x29, false),   // identity
         ([0, 0, 0x04, 0], 0x39, true),    // changed
         ([9, 0, 0, 0], 0xE0, true),       // macro
-        ([10, 1, 0, 0], 0xE4, false),     // Fn key
+        ([10, 1, 0, 0], 0x00, false),     // physical Fn key
+        ([10, 1, 0, 0], 0x65, true),      // Menu remapped to Fn
         ([0, 0x01, 0x06, 0], 0x39, true), // combo
         ([1, 0, 1, 0], 0xE0, true),       // mouse
     ];

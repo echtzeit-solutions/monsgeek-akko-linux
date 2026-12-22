@@ -1499,19 +1499,18 @@ impl RyKeyboard {
         }
     }
 
-    /// Swap two keys
+    /// Swap two base-layer keys, given each one's current 4-byte entry.
     pub fn swap_keys(
         &self,
         profile: Profile,
         key_a: u8,
-        code_a: u8,
+        config_a: [u8; 4],
         key_b: u8,
-        code_b: u8,
+        config_b: [u8; 4],
     ) -> Result<(), KeyboardError> {
-        // Set key_a to code_b
-        self.set_keymatrix(profile, key_a, code_b, true, KeymatrixLayer::BASE)?;
-        // Set key_b to code_a
-        self.set_keymatrix(profile, key_b, code_a, true, KeymatrixLayer::BASE)
+        let base = KeymatrixLayer::BASE;
+        self.set_keymatrix_config(profile, key_a, base, config_b, true)?;
+        self.set_keymatrix_config(profile, key_b, base, config_a, true)
     }
 
     // === Macros ===
