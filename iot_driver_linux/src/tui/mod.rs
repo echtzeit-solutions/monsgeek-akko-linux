@@ -2063,7 +2063,7 @@ fn render_device_picker(f: &mut Frame, app: &App, area: Rect) {
             let connected_marker = if !probed.responsive { " (asleep)" } else { "" };
             let version_str = label
                 .version
-                .map(|v| format!(" v{}.{:02}", v / 100, v % 100))
+                .map(|v| format!(" v{v:x}"))
                 .unwrap_or_default();
             let text = format!(
                 "#{:<2} {:<22} {:<7} [{}{}]{}",

@@ -149,7 +149,7 @@ impl FirmwareVersion {
     /// Reading the word as a decimal number instead renders `0x0408` as
     /// "v10.32", which is how this used to print.
     pub fn format(&self) -> String {
-        format!("v{}{:02}", self.raw >> 8, self.raw & 0xFF)
+        format!("v{:03x}", self.raw)
     }
 
     /// Format as major.minor.patch (e.g., "4.0.5" for raw=0x405)
@@ -456,6 +456,13 @@ impl FeatureList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_low_byte_is_hex() {
+        assert_eq!(FirmwareVersion::new(0x0408).format(), "v408");
+        // Was "v322".
+        assert_eq!(FirmwareVersion::new(0x0316).format(), "v316");
+    }
 
     /// Byte 4 is the WASD/arrow swap flag — the same toggle Fn+W drives.
     #[test]

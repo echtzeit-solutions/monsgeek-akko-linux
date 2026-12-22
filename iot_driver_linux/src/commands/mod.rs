@@ -380,12 +380,7 @@ pub fn format_command_response(cmd_byte: u8, resp: &[u8]) {
             let device_id = u32::from_le_bytes([resp[1], resp[2], resp[3], resp[4]]);
             let version = u16::from_le_bytes([resp[7], resp[8]]);
             println!("  Device ID:  {device_id} (0x{device_id:04X})");
-            println!(
-                "  Version:    {} (v{}.{:02})",
-                version,
-                version / 100,
-                version % 100
-            );
+            println!("  Version:    {version} (v{version:x})");
         }
         cmd::GET_PROFILE => {
             println!("  Profile:    {}", resp[1]);

@@ -279,7 +279,7 @@ impl std::fmt::Display for DeviceLabel {
             self.index, self.model_name, self.transport_name
         )?;
         if let (Some(id), Some(ver)) = (self.device_id, self.version) {
-            write!(f, " [{id} v{}.{:02}]", ver / 100, ver % 100)?;
+            write!(f, " [{id} v{ver:x}]")?;
         }
         Ok(())
     }
@@ -292,4 +292,22 @@ pub enum DiscoveryEvent {
     DeviceAdded(DiscoveredDevice),
     /// A device was removed
     DeviceRemoved(TransportDeviceInfo),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_label_reads_the_version_as_hex() {
+        let label = DeviceLabel {
+            index: 0,
+            model_name: "FUN60 PRO".into(),
+            transport_name: "usb",
+            device_id: Some(2305),
+            version: Some(0x0305),
+            hid_path: String::new(),
+        };
+        assert!(label.to_string().ends_with("[2305 v305]"));
+    }
 }
