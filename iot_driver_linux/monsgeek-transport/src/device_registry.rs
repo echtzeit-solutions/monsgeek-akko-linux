@@ -38,6 +38,7 @@ pub const DONGLE_PIDS: &[u16] = &[
     0x503D, // Legacy dongle variant
     0x502B, // M1 V5 TMR dongle
     0x5006, // Attack Shark K86 dongle
+    0x5026, // FUN60 Pro Tri-mode dongle
 ];
 
 /// Known Bluetooth PIDs (BLE HID connections via HOGP)
@@ -93,6 +94,7 @@ mod tests {
         assert!(is_dongle_pid(0x5038));
         assert!(is_dongle_pid(0x503A));
         assert!(is_dongle_pid(0x503D));
+        assert!(is_dongle_pid(0x5026));
     }
 
     #[test]

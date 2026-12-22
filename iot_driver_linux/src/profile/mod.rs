@@ -2,6 +2,7 @@
 // Provides device-specific data abstraction for multiple keyboard models
 
 pub mod builtin;
+pub mod fun60;
 pub mod json;
 pub mod registry;
 pub mod traits;
