@@ -5,7 +5,8 @@ use crate::profile::types::FnSysLayer;
 use monsgeek_transport::protocol::HidUsage;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use tracing::{info, warn};
 
 /// Travel range configuration from JSON
@@ -423,6 +424,31 @@ const DEFAULT_MATRIX_DB_PATHS: &[&str] = &[
     "../data/device_matrices.json",
 ];
 
+/// Per-user data directory (`$XDG_DATA_HOME/akko`, else `~/.local/share/akko`),
+/// so an unprivileged `cargo install` works outside the repository.
+fn user_data_dir(xdg_data_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
+    // The XDG spec says to ignore relative values.
+    xdg_data_home
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            home.filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".local/share"))
+        })
+        .map(|base| base.join("akko"))
+}
+
+/// Search order for a data file: the per-user copy first, then `defaults`.
+fn data_file_candidates(user_dir: Option<&Path>, defaults: &[&str]) -> Vec<PathBuf> {
+    let file_name = defaults.first().and_then(|d| Path::new(d).file_name());
+    user_dir
+        .zip(file_name)
+        .map(|(dir, name)| dir.join(name))
+        .into_iter()
+        .chain(defaults.iter().map(PathBuf::from))
+        .collect()
+}
+
 impl DeviceDatabase {
     /// Create empty database
     pub fn new() -> Self {
@@ -438,9 +464,11 @@ impl DeviceDatabase {
 
     /// Load from default paths (tries each in order)
     pub fn load_default() -> Result<Self, String> {
+        let user_dir = user_data_dir(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"));
+        let db_paths = data_file_candidates(user_dir.as_deref(), DEFAULT_DEVICE_DB_PATHS);
         let mut db = None;
-        for path in DEFAULT_DEVICE_DB_PATHS {
-            let p = Path::new(path);
+        for p in &db_paths {
+            let path = p.display();
             if p.exists() {
                 match Self::load_from_file(p) {
                     Ok(loaded) => {
@@ -460,16 +488,12 @@ impl DeviceDatabase {
             }
         }
 
-        let mut db = db.ok_or_else(|| {
-            format!(
-                "Device database not found in any of: {:?}",
-                DEFAULT_DEVICE_DB_PATHS
-            )
-        })?;
+        let mut db =
+            db.ok_or_else(|| format!("Device database not found in any of: {:?}", db_paths))?;
 
         // Also try to load matrices
-        for path in DEFAULT_MATRIX_DB_PATHS {
-            let p = Path::new(path);
+        for p in &data_file_candidates(user_dir.as_deref(), DEFAULT_MATRIX_DB_PATHS) {
+            let path = p.display();
             if p.exists() {
                 match db.load_matrices_from_file(p) {
                     Ok(count) => {
@@ -727,6 +751,30 @@ impl Default for DeviceDatabase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn user_data_dir_prefers_absolute_xdg_then_home() {
+        let os = |s: &str| Some(OsString::from(s));
+        let dir = |p: &str| Some(PathBuf::from(p));
+        assert_eq!(user_data_dir(os("/x"), os("/h")), dir("/x/akko"));
+        assert_eq!(user_data_dir(None, os("/h")), dir("/h/.local/share/akko"));
+        assert_eq!(
+            user_data_dir(os("rel"), os("/h")),
+            dir("/h/.local/share/akko")
+        );
+        assert_eq!(user_data_dir(os(""), os("")), None);
+    }
+
+    #[test]
+    fn user_data_files_are_searched_before_the_defaults() {
+        let found = data_file_candidates(Some(Path::new("/u")), DEFAULT_MATRIX_DB_PATHS);
+        assert_eq!(found[0], Path::new("/u/device_matrices.json"));
+        assert_eq!(found.len(), DEFAULT_MATRIX_DB_PATHS.len() + 1);
+        assert_eq!(
+            data_file_candidates(None, DEFAULT_DEVICE_DB_PATHS).len(),
+            DEFAULT_DEVICE_DB_PATHS.len()
+        );
+    }
 
     const M1_V5_TMR_VID: u16 = 0x3151;
     const M1_V5_TMR_PID: u16 = 0x5030;
