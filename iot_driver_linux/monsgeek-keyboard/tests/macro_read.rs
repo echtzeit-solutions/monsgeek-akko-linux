@@ -1,6 +1,6 @@
 //! GET_MACRO decoding, against a scripted transport (no hardware needed).
 
-use monsgeek_keyboard::{KeyboardInterface, ProtocolFamily};
+use monsgeek_keyboard::{ProtocolFamily, RyKeyboard};
 use monsgeek_transport::protocol::{MacroSlot, cmd};
 use monsgeek_transport::{
     ChecksumType, FlowControlTransport, Transport, TransportDeviceInfo, TransportError,
@@ -55,7 +55,7 @@ fn repeat_count_equal_to_the_command_byte_is_not_an_echo() {
         },
         page: page.clone(),
     });
-    let kb = KeyboardInterface::new(
+    let kb = RyKeyboard::new(
         Arc::new(FlowControlTransport::new(transport)),
         98,
         true,
