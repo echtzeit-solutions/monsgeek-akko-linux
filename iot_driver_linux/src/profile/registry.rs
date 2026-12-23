@@ -2,6 +2,7 @@
 // Central registry for looking up device profiles by VID/PID
 
 use super::builtin::M1V5HeProfile;
+use super::fun60::Fun60ProProfile;
 use super::json::{JsonProfileWrapper, LoadError};
 use super::traits::DeviceProfile;
 use crate::device_loader::{DeviceDatabase, JsonDeviceDefinition};
@@ -49,6 +50,7 @@ impl ProfileRegistry {
 
     /// Load all builtin profiles
     pub fn load_builtins(&mut self) {
+        self.register(Arc::new(Fun60ProProfile));
         // M1 V5 HE — same keyboard, three transports, all share device ID 2949
         // Register wired last so it wins the by_id slot
         self.register(Arc::new(M1V5HeProfile::wireless())); // BT PID 0x503A

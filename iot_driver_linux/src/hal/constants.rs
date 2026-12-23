@@ -23,6 +23,7 @@ pub const DONGLE_PIDS: &[u16] = &[
     0x503D, // Legacy dongle variant
     0x502B, // M1 V5 TMR dongle
     0x5006, // AttackShark K86 dongle
+    0x5026, // FUN60 Pro Tri-mode dongle
 ];
 
 /// Check if PID represents a 2.4GHz dongle

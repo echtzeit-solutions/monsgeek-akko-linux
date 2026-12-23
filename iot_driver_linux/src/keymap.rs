@@ -8,7 +8,7 @@
 
 use crate::key_action::KeyAction;
 use crate::protocol::hid;
-use monsgeek_transport::protocol::{HidUsage, KeymatrixLayer, MatrixPos, matrix};
+use monsgeek_transport::protocol::{HidUsage, KeymatrixLayer, MatrixPos, matrix, resolve_key};
 
 use monsgeek_keyboard::{DksConfig, KeyMode, KeyboardError, ModeByte, RyKeyboard, SNAPTAP_UNBOUND};
 
@@ -28,9 +28,10 @@ pub fn is_user_remap(k: &[u8], default_hid_code: HidUsage) -> bool {
         return false;
     };
     match KeyAction::from_config_bytes(bytes) {
-        // An all-zero slot is how the overlay layers spell "transparent", and the
-        // Fn key sits at its own physical position by default.
-        KeyAction::Disabled | KeyAction::Fn => false,
+        // An all-zero slot is how the overlay layers spell "transparent". The Fn key's
+        // own position has no factory keycode; Fn anywhere else was put there.
+        KeyAction::Disabled => false,
+        KeyAction::Fn => default_hid_code != HidUsage::NONE,
         // Comparing the decoded action, not raw bytes, means a slot written to the
         // position's own factory keycode reads as unmodified whichever usage slot
         // it landed in.
@@ -52,6 +53,60 @@ const MATRIX_POSITIONS: usize = 126;
 // ---------------------------------------------------------------------------
 // I/O: writing
 // ---------------------------------------------------------------------------
+
+/// Resolve a typed key reference (`Caps`, `Fn+Caps`, `L1+42`, `#42`) on *this* board.
+///
+/// `KeyRef`'s own `FromStr` knows only the generic matrix, and boards differ: `LAlt`
+/// is position 17 there and on the M1 V5, but 23 on the FUN60, where 17 is LMeta.
+/// Every write that starts from a typed name must come through here. The generic
+/// table is used only when nothing is known about the board's layout.
+pub fn parse_key_ref(kb: &RyKeyboard, input: &str) -> Result<KeyRef, String> {
+    let (layer, key) = match input.split_once('+') {
+        Some((prefix, key)) => (prefix.parse::<Layer>()?, key),
+        None => (Layer::Base, input),
+    };
+    let is_position = key.strip_prefix('#').unwrap_or(key).parse::<u8>().is_ok();
+    let named: Vec<(MatrixPos, &str)> = (0..MATRIX_POSITIONS)
+        .map(|i| (MatrixPos::new(i as u8), kb.matrix_key_name(i)))
+        .filter(|(_, name)| !name.is_empty() && *name != "?")
+        .collect();
+
+    let index = if is_position || named.is_empty() {
+        resolve_key(key)?
+    } else {
+        // The board's own spelling first, then any alias of the same key.
+        let by_name = named.iter().find(|(_, n)| n.eq_ignore_ascii_case(key));
+        let by_usage = || {
+            let usage = hid::key_code_from_name(key)?;
+            named
+                .iter()
+                .find(|(pos, _)| device_default_keycode(kb, *pos) == usage)
+        };
+        by_name
+            .or_else(by_usage)
+            .map(|(pos, _)| *pos)
+            .ok_or_else(|| {
+                format!("this board has no key \"{key}\". Use a matrix position such as #42")
+            })?
+    };
+    if usize::from(index) >= MATRIX_POSITIONS {
+        return Err(format!("matrix position {} is out of range", index.get()));
+    }
+    Ok(KeyRef::new(index, layer))
+}
+
+/// Display a key reference with this board's own key name.
+pub fn format_key_ref(kb: &RyKeyboard, index: MatrixPos, layer: Layer) -> String {
+    let prefix = match layer {
+        Layer::Base => "",
+        Layer::Layer1 => "L1+",
+        Layer::Fn => "Fn+",
+    };
+    match kb.matrix_key_name(index.into()) {
+        "" | "?" => format!("{prefix}#{}", index.get()),
+        name => format!("{prefix}{name}"),
+    }
+}
 
 /// Write a key config via RyKeyboard.
 pub fn set_key(
@@ -83,6 +138,9 @@ pub fn default_keycode(pos: MatrixPos) -> HidUsage {
 /// (the Womier SK75 has LMeta where the generic table has LAlt, and End where it
 /// has Home).
 pub fn device_default_keycode(kb: &RyKeyboard, pos: MatrixPos) -> HidUsage {
+    if kb.matrix_key_name(pos.into()) == "Fn" {
+        return HidUsage::NONE;
+    }
     kb.matrix_default(pos.into())
         .map(HidUsage::new)
         .unwrap_or_else(|| default_keycode(pos))
@@ -97,6 +155,10 @@ pub fn device_default_keycode(kb: &RyKeyboard, pos: MatrixPos) -> HidUsage {
 /// base, so zeros are the correct "default" there.
 pub fn reset_key(kb: &RyKeyboard, index: MatrixPos, layer: Layer) -> Result<(), KeyboardError> {
     match layer {
+        // Fn has no HID keycode, so the keycode path below would silence the key.
+        Layer::Base if kb.matrix_key_name(index.into()) == "Fn" => {
+            set_key(kb, index, layer, &KeyAction::Fn)
+        }
         // The active profile, not 0: every other write in this module targets the
         // profile the board is running, and a base-layer reset must match.
         Layer::Base => kb.set_keymatrix(
@@ -218,6 +280,7 @@ pub fn load_key_rows(
     // alternate rotation bindings at 96/97 — all unnamed, and all invisible while
     // this walked `0..matrix_positions()`.
     let key_count = MATRIX_POSITIONS;
+    let has_layout = (0..key_count).any(|i| !kb.matrix_key_name(i).is_empty());
 
     // Keymatrix layers 0–3 (outputs / DKS combos) + the separate Fn table.
     let profile = kb.active_profile();
@@ -248,13 +311,17 @@ pub fn load_key_rows(
         names: (0..key_count)
             .map(|i| {
                 // Device-resolved names first (profile merged with the matrix DB),
-                // falling back to the generic table. Without this a board's own keys
-                // — the M1 V5's volume encoder at 90/91, say — read as unnamed.
+                // falling back to the generic table only when the board's layout is
+                // unknown. A gap in a known layout is a gap: borrowing the generic
+                // name labels it as a key the board has somewhere else.
                 // "?" is the no-name marker in both tables, so it must not win here
                 // or the row gets an unaddressable label.
                 let device = kb.matrix_key_name(i);
                 if !device.is_empty() && device != "?" {
                     return device.to_string();
+                }
+                if has_layout {
+                    return format!("#{i}");
                 }
                 match matrix::key_name(MatrixPos::new(i as u8)) {
                     "?" => format!("#{i}"),
@@ -622,7 +689,10 @@ mod tests {
 
     #[test]
     fn remap_detection_fn_key() {
-        assert!(!is_user_remap(&[10, 1, 0, 0], HidUsage::new(0xE4)));
+        // At its own position, which has no factory keycode.
+        assert!(!is_user_remap(&[10, 1, 0, 0], HidUsage::NONE));
+        // On a key that ships as something else.
+        assert!(is_user_remap(&[10, 1, 0, 0], HidUsage::new(0xE4)));
     }
 
     /// A slot written to the position's own factory keycode is not a remap, whichever

@@ -357,6 +357,9 @@ iot_driver remap CapsLock Escape  # CapsLock -> Escape
 iot_driver remap 42 0x29 -l 1     # By matrix index, layer 1
 ```
 
+Key names are looked up on the connected board, so `LAlt` is that board's left Alt.
+`42` and `#42` always mean a matrix position; `keymatrix --unset` lists them.
+
 **Aliases:** `set-key`
 
 ### reset-key

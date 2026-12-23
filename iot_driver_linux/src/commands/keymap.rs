@@ -4,16 +4,15 @@ use super::CommandResult;
 use iot_driver::key_action::KeyAction;
 use iot_driver::keymap::{self, KeyRef, Layer};
 use iot_driver::keymatrix_view::{self, ListOptions};
-use iot_driver::protocol::hid;
 use monsgeek_keyboard::RyKeyboard;
-use monsgeek_transport::protocol::{KeymatrixLayer, Profile};
+use monsgeek_transport::protocol::{KeymatrixLayer, MatrixPos, Profile};
 
 /// Remap a key.
 ///
 /// `from` can include a layer prefix: `"Fn+Caps"`, `"L1+A"`, `"42"`.
 /// When a layer prefix is present, it takes precedence over the `--layer` flag.
 pub fn remap(keyboard: &RyKeyboard, from: &str, to: &str, layer: Layer) -> CommandResult {
-    let key_ref: KeyRef = match from.parse() {
+    let key_ref: KeyRef = match keymap::parse_key_ref(keyboard, from) {
         Ok(kr) => kr,
         Err(msg) => {
             eprintln!("{msg}");
@@ -37,7 +36,7 @@ pub fn remap(keyboard: &RyKeyboard, from: &str, to: &str, layer: Layer) -> Comma
         }
     };
 
-    let display_ref = KeyRef::new(key_ref.index, effective_layer);
+    let display_ref = keymap::format_key_ref(keyboard, key_ref.index, effective_layer);
     println!(
         "Remapping {} (index {}) to {action} on {} layer...",
         display_ref,
@@ -55,7 +54,7 @@ pub fn remap(keyboard: &RyKeyboard, from: &str, to: &str, layer: Layer) -> Comma
 ///
 /// `key` can include a layer prefix: `"Fn+Caps"`, `"L1+A"`.
 pub fn reset_key(keyboard: &RyKeyboard, key: &str, layer: Layer) -> CommandResult {
-    let key_ref: KeyRef = match key.parse() {
+    let key_ref: KeyRef = match keymap::parse_key_ref(keyboard, key) {
         Ok(kr) => kr,
         Err(msg) => {
             eprintln!("{msg}");
@@ -69,7 +68,7 @@ pub fn reset_key(keyboard: &RyKeyboard, key: &str, layer: Layer) -> CommandResul
         layer
     };
 
-    let display_ref = KeyRef::new(key_ref.index, effective_layer);
+    let display_ref = keymap::format_key_ref(keyboard, key_ref.index, effective_layer);
     println!(
         "Resetting {} (index {}) on {}...",
         display_ref,
@@ -85,49 +84,48 @@ pub fn reset_key(keyboard: &RyKeyboard, key: &str, layer: Layer) -> CommandResul
 
 /// Swap two keys within a profile.
 ///
-/// Only ever touches keymatrix layer 0: `swap_keys` writes through
-/// `set_keymatrix(profile, .., layer: 0)`, so the read must match.
+/// Only ever touches keymatrix layer 0: `swap_keys` writes there, so the read must
+/// match.
 pub fn swap(keyboard: &RyKeyboard, key1: &str, key2: &str, profile: Profile) -> CommandResult {
-    let kr_a: KeyRef = match key1.parse() {
+    let kr_a: KeyRef = match keymap::parse_key_ref(keyboard, key1) {
         Ok(kr) => kr,
         Err(msg) => {
             eprintln!("{msg}");
             return Ok(());
         }
     };
-    let kr_b: KeyRef = match key2.parse() {
+    let kr_b: KeyRef = match keymap::parse_key_ref(keyboard, key2) {
         Ok(kr) => kr,
         Err(msg) => {
             eprintln!("{msg}");
             return Ok(());
         }
     };
+
+    if kr_a.layer != Layer::Base || kr_b.layer != Layer::Base {
+        return Err("swap works on the base layer only".into());
+    }
 
     match keyboard.get_keymatrix(profile, KeymatrixLayer::BASE, 8) {
         Ok(data) => {
             let (key_a, key_b) = (kr_a.index, kr_b.index);
-            // The keymatrix entry's usage sits at byte 2 of the 4-byte slot.
-            let usage_at = |pos: monsgeek_transport::protocol::MatrixPos| {
-                data.get(usize::from(pos) * 4 + 2)
-                    .copied()
-                    .map(monsgeek_transport::protocol::HidUsage::new)
-                    .unwrap_or(monsgeek_transport::protocol::HidUsage::NONE)
+            // Whole 4-byte entries: copying only the usage byte would turn Fn, media
+            // keys, combos and macros into plain keys.
+            let config_at = |pos: MatrixPos| -> Option<[u8; 4]> {
+                let offset = usize::from(pos) * 4;
+                data.get(offset..offset + 4)?.try_into().ok()
             };
-            let (code_a, code_b) = (usage_at(key_a), usage_at(key_b));
+            let (Some(config_a), Some(config_b)) = (config_at(key_a), config_at(key_b)) else {
+                return Err("short keymatrix response".into());
+            };
 
-            let name_a = keyboard.matrix_key_name(key_a.into());
-            let name_b = keyboard.matrix_key_name(key_b.into());
-            let action_a = hid::key_name(code_a);
-            let action_b = hid::key_name(code_b);
+            let name_a = keymap::format_key_ref(keyboard, key_a, Layer::Base);
+            let name_b = keymap::format_key_ref(keyboard, key_b, Layer::Base);
+            let action_a = KeyAction::from_config_bytes(config_a);
+            let action_b = KeyAction::from_config_bytes(config_b);
             println!("Swapping {name_a} ({action_a}) <-> {name_b} ({action_b})...");
 
-            match keyboard.swap_keys(
-                profile,
-                key_a.get(),
-                code_a.get(),
-                key_b.get(),
-                code_b.get(),
-            ) {
+            match keyboard.swap_keys(profile, key_a.get(), config_a, key_b.get(), config_b) {
                 Ok(()) => println!("Keys swapped successfully"),
                 Err(e) => eprintln!("Failed to swap keys: {e}"),
             }
